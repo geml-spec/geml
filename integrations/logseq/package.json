@@ -49,7 +49,7 @@
   },
   "dependencies": {
     "@geml/geml": "^1.13.0",
-    "edn-data": "^1.2.2"
+    "edn-data": "^1.2.3"
   },
   "overrides": {
     "dompurify": "^3.4.17",
