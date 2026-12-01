@@ -26,6 +26,7 @@ In agent-driven development and knowledge work, plain text and Markdown have no 
 **You can start without changing a thing.** `geml list`, `geml find` and `geml get` address the Markdown you already have — nothing is converted, no new files, your `.md` stays `.md`:
 
 ```sh
+npm i -g @geml/geml                             # Node 22+; puts geml on PATH
 geml list    README.md                          # every section, as an address
 geml get     README.md '#key-features'          # read ONE section, not the file
 geml set     README.md '#key-features' --body   # write one section back

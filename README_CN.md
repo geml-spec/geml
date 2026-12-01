@@ -25,6 +25,7 @@ GEML 是一种**轻量级标记语言：块的形式统一、可寻址，配一�
 **你不需要改动任何东西就能开始。** `geml list`、`geml find`、`geml get` 直接对你现有的 Markdown 寻址——不做任何转换、不产生新文件，你的 `.md` 还是 `.md`：
 
 ```sh
+npm i -g @geml/geml                                    # 需要 Node 22+，装好后就有 geml 命令
 geml list    README_CN.md                              # 每一节，都是一个地址
 geml get     README_CN.md '#核心特性-key-features'        # 只读一节，而不是整个文件
 geml set     README_CN.md '#核心特性-key-features' --body # 写回一节
