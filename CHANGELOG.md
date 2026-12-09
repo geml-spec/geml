@@ -28,13 +28,6 @@ and is released under `viewer-v*` tags.
 
 ## [Unreleased]
 
-- **A coordinate into a `data` block whose `src=` file this run did not read
-  defers.** With no document resolver — the browser viewer, any `parse()`
-  without `resolveDoc` — the block was left unchecked with a warning, as
-  intended, but a coordinate or an inline projection into it was an
-  `unresolved-reference` error saying the block's body did not parse as
-  `json`. It defers now, as one into a remote source does, and as
-  `geml-parser-rs` already did.
 - **The browser viewer reads a data route's line range, a `.yaml` or `.yml`
   source, and a `.json` one.** `src=log.jsonl#L3-8` was taken for a block
   address and never fetched; the file is fetched by its path and sliced to
@@ -121,6 +114,14 @@ and is released under `viewer-v*` tags.
   records of one distinct key each used to build N × N cells. The page and
   the Markdown export show a `src=` csv file's value as delimited text. The
   Rust implementation follows the same rules; the suite gains 24 cases.
+
+- **A coordinate into a `data` block whose `src=` file this run did not read
+  defers.** With no document resolver — the browser viewer, any `parse()`
+  without `resolveDoc` — the block was left unchecked with a warning, as
+  intended, but a coordinate or an inline projection into it was an
+  `unresolved-reference` error saying the block's body did not parse as
+  `json`. It defers now, as one into a remote source does, and as
+  `geml-parser-rs` already did.
 
 - **A coordinate writes a table cell on the delimiter the body is read on.**
   `set` and a row printed by `get` decided the delimiter themselves, and
