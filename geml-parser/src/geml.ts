@@ -175,12 +175,13 @@ export function stepsText(at: readonly ReaderStep[]): string {
   return at.map((s) => (typeof s === "number" ? `[${s}]` : `[${JSON.stringify(s)}]`)).join("");
 }
 
-// A `data` block left with no value tree because no engine reads its format in
-// this run (§3.2). A coordinate into one defers, as one into a remote source
-// does: whether the tree exists depends on the processor, not the document.
-// Held beside the model rather than in it, so the model a conformance case
-// compares is the same whichever engines a run was handed.
-const NO_ENGINE = new WeakSet<object>();
+// A `data` block left with no value tree in this run: no engine reads its
+// format (§3.2), or its `src=` file was not read — remote, or this run has no
+// resolver to read it with (§3.3). A coordinate into one defers, as one into a
+// remote source does: whether the tree exists depends on the processor, not
+// the document. Held beside the model rather than in it, so the model a
+// conformance case compares is the same whichever engines a run was handed.
+const NO_VALUE_TREE = new WeakSet<object>();
 // A `data` block whose body its engine rejected: `data-parse` is said once, at
 // the block, and a coordinate or a chart that reads the block says nothing
 // more — a second diagnostic at each of them would only repeat the first.
@@ -1506,7 +1507,7 @@ function readDataBody(
     // §3.2: no engine in this run leaves no value tree, and what addresses
     // the block — a coordinate, a chart — defers rather than failing.
     if (parsed.noEngine) {
-      NO_ENGINE.add(block);
+      NO_VALUE_TREE.add(block);
       if (block.id !== undefined) (ctx.dataSrcPending ??= new Set()).add(block.id);
     }
   }
@@ -2833,12 +2834,13 @@ function deferBlock(block: Extract<Block, { kind: "block" }>, ctx: Ctx): void {
 
 // Whether a block defers (§3.3). A table and a view always carry a model from the
 // scan, so one with none is one deferBlock emptied; a `data` block defers when
-// its `src=` is remote, or when no engine in this run reads its format (§3.2).
+// its `src=` is remote or was not read in this run, or when no engine in this
+// run reads its format (§3.2).
 function defers(block: Block): boolean {
   if (block.kind !== "block") return false;
   if (block.type === "table" || block.type === "view") return block.table === undefined;
   if (block.type !== "data") return false;
-  if (NO_ENGINE.has(block)) return true;
+  if (NO_VALUE_TREE.has(block)) return true;
   const src = block.attrs["src"];
   const scheme = typeof src === "string" ? schemeOf(src.trim()) : null;
   return scheme === "http" || scheme === "https";
@@ -3646,7 +3648,10 @@ function resolveCodeSources(ctx: Ctx, opts: ParseOptions): void {
 // missing resolver leaves it unchecked with a warning.
 function resolveDataSources(ctx: Ctx, opts: ParseOptions): void {
   for (const { block, line, target } of ctx.dataSources ?? []) {
-    const defer = (): void => { if (block.id !== undefined) (ctx.dataSrcPending ??= new Set()).add(block.id); };
+    const defer = (): void => {
+      NO_VALUE_TREE.add(block);
+      if (block.id !== undefined) (ctx.dataSrcPending ??= new Set()).add(block.id);
+    };
     const scheme = schemeOf(target);
     if (scheme === "http" || scheme === "https") { defer(); continue; }
     if (scheme !== null) {
@@ -3671,7 +3676,6 @@ function resolveDataSources(ctx: Ctx, opts: ParseOptions): void {
     if (format === null) {
       const ext = /\.[^./\\]+$/.exec(path)?.[0];
       ctx.diags.push({ severity: "warning", code: "data-format-no-engine", message: `data source \`${path}\`: no reader in this run claims ${ext === undefined ? "a file with no extension" : `\`${ext}\``}, so the block has no value tree; coordinates into it defer`, line });
-      NO_ENGINE.add(block);
       defer();
       continue;
     }
@@ -3704,7 +3708,7 @@ function resolveDataSources(ctx: Ctx, opts: ParseOptions): void {
         (ctx.dataValues ??= new Map()).set(nameKey(block.id), parsed.value);
       }
     }
-    if (parsed.noEngine) { NO_ENGINE.add(block); defer(); }
+    if (parsed.noEngine) defer();
   }
 }
 

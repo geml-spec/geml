@@ -12,7 +12,11 @@ reference parser, so what you see matches the spec exactly.
 - **Tables (§6)**: header, alignment, **computed columns** and the **summary
   row** (values already evaluated by the parser), and
   **external data** — a `src="data.csv"` table is fetched at render time, inlined,
-  and then computed/charted like any inline table.
+  and then computed/charted like any inline table. A `data` block's `src=`
+  (`.json`, `.jsonl`, `.yaml`/`.yml`, `.csv`, `.tsv`, with an optional
+  `#L<start>-<end>` line range) is inlined the same way. On a document opened
+  from disk the extension's background worker reads these files, only from the
+  document's own directory or below it (see [PRIVACY.md](PRIVACY.md)).
 - **Charts**: `diagram {format=geml-chart …}` is drawn as an inline SVG
   (bar / line / area / pie / scatter) straight from the table it references.
 - **Math**: inline `$…$` and `=== math` via **KaTeX**.
@@ -84,9 +88,6 @@ transmitted anywhere. Details: [PRIVACY.md](PRIVACY.md).
 
 ## Known limitations
 
-- **`src=` tables over `file://`**: fetching a sibling `.csv` from a `file://`
-  page is blocked by CORS (unique origin), so an `src` table shows a "data not
-  loaded" placeholder. It works over `http(s)`. Inlining the data avoids this.
 - **Remote forced downloads**: if a server sends `.geml` with
   `Content-Disposition: attachment`, the browser downloads it and no content
   script runs. Most raw text URLs are fine.

@@ -7,7 +7,7 @@ import { renderDocument, viewerDiagnostics } from "./render.js";
 import { loadPage, paintPage } from "./page.js";
 import { expandTransclusions } from "./transclude.js";
 import { snapshot } from "./snapshot.js";
-import { hasSrcTable, inlineSrcTables, looksTabular } from "./inline-src.js";
+import { hasSrcTable, inlineSrcTables } from "./inline-src.js";
 import { upgradeMath, upgradeMermaid, upgradeD2, upgradeGraphviz, upgradeCodeGraph } from "./upgrade.js";
 import css from "./geml.css";
 import katex from "katex";
@@ -61,13 +61,19 @@ async function main() {
             // or read arbitrary local files. The code-graph fetchDoc below shares
             // this same isSameOriginSrc confinement (R2-3).
             if (!isSameOriginSrc(url)) return null;
+            // A `file://` page is an opaque origin, so Chrome refuses this
+            // script every read of a sibling file: the background worker reads
+            // it (readText), under its own copy of the directory gate.
+            if (location.protocol === "file:") return await readText(url);
             const r = await fetch(url, { credentials: "omit" });
             if (!r.ok) return null;
             if (r.url && !isSameOriginSrc(r.url)) return null; // redirect went off-origin
+            // An HTML or XML page is no data file. Whether the body is usable is
+            // judged by inlineSrcTables, per block: a table's test refused every
+            // JSON body, and a `data` block's json file is one.
             const ct = r.headers.get("content-type") || "";
-            if (/\b(html|json|xml)\b/i.test(ct)) return null; // obviously not CSV
-            const text = await r.text();
-            return looksTabular(text) ? text : null; // guard against error pages
+            if (/\b(html|xml)\b/i.test(ct)) return null;
+            return await r.text();
           } catch {
             return null;
           }

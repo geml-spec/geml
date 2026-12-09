@@ -32,6 +32,12 @@
   ],
   "host_permissions": [
     "file:///*.geml*",
+    "file:///*.json",
+    "file:///*.jsonl",
+    "file:///*.yaml",
+    "file:///*.yml",
+    "file:///*.csv",
+    "file:///*.tsv",
     "*://*/*.geml*"
   ],
   "web_accessible_resources": [

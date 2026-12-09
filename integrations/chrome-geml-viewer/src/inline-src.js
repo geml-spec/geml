@@ -33,6 +33,41 @@ function factsId(attrs) {
 // unresolved. Either way: leave the block alone.
 const namesABlock = (src) => src.includes("#");
 
+// A `data` block's `src=` is a ROUTE (§3.2, §3.3), as a `code` block's is: a
+// file, optionally narrowed to lines by `#L<start>` or `#L<start>-<end>`,
+// 1-based and inclusive. That fragment names lines of the FILE, not a block,
+// so the file is this module's to fetch and slice — `src=log.jsonl#L3-8` was
+// taken for a block address and never loaded. Any other fragment on a data
+// route is an error the parser reports (`bad-source-range`); it is not fetched.
+const LINE_RANGE = /^L(\d+)(?:-(\d+))?$/;
+function dataRoute(src) {
+  const hash = src.indexOf("#");
+  if (hash < 0) return { path: src, from: 1, to: 0 };
+  const m = LINE_RANGE.exec(src.slice(hash + 1));
+  if (!m) return null;
+  const from = Number(m[1]);
+  return { path: src.slice(0, hash), from, to: m[2] === undefined ? from : Number(m[2]) };
+}
+
+// The file a block's `src=` names and the lines it takes (`to` 0 = all of
+// them), or null when it names no file this module can fetch.
+function fileRoute(type, src) {
+  if (type === "data") return dataRoute(src);
+  return namesABlock(src) ? null : { path: src, from: 1, to: 0 };
+}
+
+// The lines a route takes, as the parser slices them: a trailing newline ends
+// the last line and is not one more. null when the file has no such lines —
+// the block then stays external rather than showing a shorter slice.
+function sliceRoute(text, { from, to }) {
+  if (to === 0) return text;
+  if (from < 1 || to < from) return null;
+  const all = text.replace(/\r\n?/g, "\n").split("\n");
+  if (all.length > 0 && all[all.length - 1] === "") all.pop();
+  if (to > all.length) return null;
+  return all.slice(from - 1, to).join("\n");
+}
+
 // The one real `src=` attribute in an open line's attribute text, or null.
 // `src=` takes a quoted string OR a bare word — §4's attribute grammar makes
 // both a string, so `src=data.csv` and `src="data.csv"` are the same model.
@@ -68,7 +103,7 @@ export function hasSrcTable(raw) {
     .some((l) => {
       const m = BLOCK_OPEN.exec(l);
       const src = m ? findSrc(m[3]) : null;
-      return src != null && !namesABlock(src.value);
+      return src != null && fileRoute(m[2], src.value) !== null;
     });
 }
 
@@ -88,8 +123,9 @@ export function looksTabular(text) {
 
 // The format a `data` block's source file is read under when it declares
 // none: the one its extension names (§3.2), `json` for any other.
-function dataFormatOf(src) {
-  const ext = /\.([a-z0-9]+)$/i.exec(src)?.[1]?.toLowerCase();
+function dataFormatOf(path) {
+  const ext = /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase();
+  if (ext === "yaml" || ext === "yml") return "yaml";
   return ext === "jsonl" || ext === "csv" || ext === "tsv" ? ext : "json";
 }
 
@@ -106,6 +142,9 @@ function parsesAsData(text, fmt) {
   // §3.2: delimited text has no grammar to fail, so it is judged as a table's
   // file is — an HTML error page or a JSON error body is not it.
   if (fmt === "csv" || fmt === "tsv") return looksTabular(body);
+  // The yaml subset is the parser's to judge, and it reports what lies outside
+  // it; what is refused here is markup — an HTML or XML page in place of a file.
+  if (fmt === "yaml") return body.trim() !== "" && !/^\s*</.test(body);
   return false; // engine-less formats stay external — the parser would not verify them anyway
 }
 
@@ -146,7 +185,8 @@ export async function inlineSrcTables(raw, resolveUrl, fetchText) {
   for (let i = 0; i < lines.length; i++) {
     const m = BLOCK_OPEN.exec(lines[i]);
     const src = m ? findSrc(m[3]) : null;
-    if (!m || !src || namesABlock(src.value)) { out.push(lines[i]); continue; }
+    const route = src ? fileRoute(m[2], src.value) : null;
+    if (!route) { out.push(lines[i]); continue; }
 
     const fence = m[1];
     const type = m[2];
@@ -157,16 +197,19 @@ export async function inlineSrcTables(raw, resolveUrl, fetchText) {
     }
 
     let text = null;
-    try { text = await fetchText(resolveUrl(src.value)); } catch { text = null; }
+    try { text = await fetchText(resolveUrl(route.path)); } catch { text = null; }
+    if (typeof text === "string") text = sliceRoute(text.replace(/^\uFEFF/, ""), route);
 
     // Which engine will read the inlined body: an explicit format= wins,
     // else the source extension names it (mirroring the parser's rule).
     const declared = findFormat(m[3]);
-    const fmt = declared ?? (type === "data" ? dataFormatOf(src.value) : null);
+    const fmt = declared ?? (type === "data" ? dataFormatOf(route.path) : null);
+    // Each block judges its own body here, where its type is known: a `table`
+    // and a `view` over a data file take delimited text (an HTML page or a
+    // JSON error body is not it), a `data` block what its engine accepts. A
+    // fetcher that judged them all as tables refused every `.json` data file.
     const usable = text != null && text.trim() !== "" && !holdsLabeledClose(text)
-      // A `view` over a data file carries the same tabular text a `table` does,
-      // so it is judged the same way; `parsesAsData` is the `data` block's test.
-      && (type === "table" || type === "view" ? true : parsesAsData(text, fmt));
+      && (type === "table" || type === "view" ? looksTabular(text) : parsesAsData(text, fmt));
 
     if (usable) {
       // Strip exactly the matched attribute (and the whitespace run before it)

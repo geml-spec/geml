@@ -278,25 +278,35 @@ await test("activation: an http(s) .geml served as text/html (a blob page) is NO
   assert.equal(ctx.calls.length, 0, "the guard returns before readSource — nothing (doc or src) is fetched");
 });
 
-await test("M1 (file://): same-directory src fetches; ../ escape and absolute file path are refused", async () => {
+await test("M1 (file://): same-directory src files are read by the background worker; ../ escape and absolute file path are never asked", async () => {
+  // A file:// page is an opaque origin: Chrome refuses the content script's own
+  // fetch of a sibling, so every src= file goes through the worker's
+  // geml-read-file — a table's, and a data block's route with its line range.
   const href = "file:///C:/docs/report.geml";
   const raw =
     '=== table {#a format=csv src="data.csv"}\n===\n\n' +
     '=== table {#b format=csv src="../secret.csv"}\n===\n\n' +
-    '=== table {#c format=csv src="file:///C:/Windows/win.ini"}\n===\n';
+    '=== table {#c format=csv src="file:///C:/Windows/win.ini"}\n===\n\n' +
+    '=== data {#r src=logs/r.jsonl#L2-3}\n===\n\n' +
+    'Second line: ![[#r[0]["v"]]].\n';
   const ctx = await runMain({
     href, pathname: "/C:/docs/report.geml", protocol: "file:",
     bodyHtml: `<pre>${raw.replace(/</g, "&lt;")}</pre>`,
-    routes: { "file:///C:/docs/data.csv": "Seg, V\nA, 1\n" },
+    files: {
+      "file:///C:/docs/data.csv": "Seg, V\nA, 1\n",
+      "file:///C:/docs/logs/r.jsonl": '{"v":"one"}\n{"v":"two"}\n{"v":"three"}\n',
+    },
   });
 
-  assert.ok(ctx.calls.some((c) => c.url === "file:///C:/docs/data.csv" && c.opts && c.opts.credentials === "omit"),
-    "same-directory data.csv fetched (credentials omit)");
-  assert.ok(!ctx.calls.some((c) => c.url.includes("secret.csv")), "../ escape was NEVER fetched");
-  assert.ok(!ctx.calls.some((c) => c.url.toLowerCase().includes("win.ini")), "absolute file path was NEVER fetched");
+  assert.ok(ctx.asked.includes("file:///C:/docs/data.csv"), "same-directory data.csv was read through the worker");
+  assert.ok(ctx.asked.includes("file:///C:/docs/logs/r.jsonl"), "a data route is read by its path, below the document's directory");
+  assert.ok(!ctx.calls.some((c) => c.url.startsWith("file:")), "the content script never fetches a file:// URL itself");
+  assert.ok(!ctx.asked.some((u) => u.includes("secret.csv")), "../ escape was NEVER asked");
+  assert.ok(!ctx.asked.some((u) => u.toLowerCase().includes("win.ini")), "absolute file path was NEVER asked");
   const html = ctx.document.body.innerHTML;
   assert.ok(ctx.document.querySelector("table"), "the allowed same-directory table rendered");
   assert.match(html, /Data not loaded from \.\.\/secret\.csv/, "../ table left as a placeholder");
+  assert.match(ctx.document.body.textContent, /Second line: two\./, "the sliced jsonl line was projected");
 });
 
 await test("L3: only paths ending in .geml/.gemlhistory render; a text/plain URL merely containing .geml does not", async () => {

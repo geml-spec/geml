@@ -109,6 +109,86 @@ test("page: nothing in it is parsed as HTML, so no element comes from its string
   assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
 });
 
+// --- the file-read relay ---------------------------------------------------
+
+// The worker's geml-read-file handler, with a fetch that records what it reads.
+function relay() {
+  let onMessage;
+  const fetched = [];
+  const chrome = {
+    runtime: {
+      onInstalled: { addListener: () => {} },
+      onMessage: { addListener: (f) => { onMessage = f; } },
+      getURL: (p) => `chrome-extension://abc/${p}`,
+    },
+    extension: { isAllowedFileSchemeAccess: async () => true },
+    tabs: { create: () => {} },
+  };
+  const fetch = async (url) => { fetched.push(url); return { ok: true, status: 200, text: async () => `text of ${url}` }; };
+  run("../src/bg.js", { chrome, URL, Map, Promise, fetch });
+  const ask = (url, tabUrl) => new Promise((resolve) => {
+    const kept = onMessage({ type: "geml-read-file", url }, { tab: { url: tabUrl } }, resolve);
+    if (kept !== true) setTimeout(() => resolve(undefined), 0);
+  });
+  return { ask, fetched };
+}
+
+const TAB = "file:///Users/a/docs/report.geml";
+const DATA_EXTENSIONS = ["json", "jsonl", "yaml", "yml", "csv", "tsv"];
+
+test("bg relay: a .geml or a data file at or below the asking document's directory is read", async () => {
+  const r = relay();
+  const allowed = [
+    "file:///Users/a/docs/other.geml",
+    "file:///Users/a/docs/other.gemlhistory",
+    ...DATA_EXTENSIONS.map((e) => `file:///Users/a/docs/data.${e}`),
+    "file:///Users/a/docs/logs/requests.jsonl",
+    "file:///Users/a/docs/Export.CSV",
+  ];
+  for (const url of allowed) {
+    const res = await r.ask(url, TAB);
+    // The reply is built in the worker's own realm, so compare its fields.
+    assert.equal(res?.ok, true, url);
+    assert.equal(res.text, `text of ${url}`, url);
+  }
+  assert.deepEqual(r.fetched, allowed);
+});
+
+test("bg relay: any other file, a parent directory, another scheme or a non-file tab is refused unread", async () => {
+  const r = relay();
+  const refused = [
+    ["file:///Users/a/docs/.env", TAB],
+    ["file:///Users/a/docs/id_rsa", TAB],
+    ["file:///Users/a/docs/notes.txt", TAB],
+    ["file:///Users/a/docs/data.csv.bak", TAB],
+    ["file:///Users/a/docs/page.toml", TAB],
+    ["file:///Users/a/secret.csv", TAB],
+    ["file:///Users/a/docs/../secret.json", TAB],
+    ["file:///Users/a/docs-other/data.csv", TAB],
+    ["https://site.test/docs/data.csv", TAB],
+    ["file:///Users/a/docs/data.csv", "https://site.test/docs/report.geml"],
+    ["file:///Users/a/docs/data.csv", undefined],
+  ];
+  for (const [url, tab] of refused) {
+    const res = await r.ask(url, tab);
+    assert.equal(res?.ok, false, `${url} from ${tab}`);
+  }
+  assert.deepEqual(r.fetched, [], "nothing refused was read");
+});
+
+test("manifest: the file host permissions name exactly the extensions the relay reads, which are the parser's data files", async () => {
+  // The worker's fetch needs a host permission for the file it reads; a data
+  // extension the relay admits without one would fail in Chrome alone, and a
+  // permission the relay never uses would only widen what the extension holds.
+  const manifest = JSON.parse(read("../manifest.json"));
+  const fileGlobs = manifest.host_permissions.filter((p) => p.startsWith("file:"));
+  assert.deepEqual(fileGlobs, ["file:///*.geml*", ...DATA_EXTENSIONS.map((e) => `file:///*.${e}`)]);
+  // The same set the parser opens for a `src=` (§3.2): nothing outside it.
+  const { sourceFormat } = await import("../../../geml-parser/dist/geml.js");
+  for (const e of DATA_EXTENSIONS) assert.notEqual(sourceFormat(`x.${e}`, undefined, undefined), null, e);
+  for (const e of ["env", "txt", "toml", "edn", "pem", "geml"]) assert.equal(sourceFormat(`x.${e}`, undefined, undefined), null, e);
+});
+
 let passed = 0;
 for (const [name, fn] of tests) {
   await fn();

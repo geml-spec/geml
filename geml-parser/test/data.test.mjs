@@ -317,6 +317,18 @@ test("src= discipline: XOR with body, extension gate, unresolvable, bad scheme, 
   assert.ok(warns(unchecked).some((d) => d.code === "unchecked-cross-document-reference"));
 });
 
+test("a src= file this run did not read (no resolver) defers what addresses it, as a remote one does", () => {
+  // The browser viewer parses with no resolver: a coordinate, an inline
+  // projection, a view or a chart over a data file it has not inlined must
+  // defer, not fail as if the block's body had failed to parse.
+  for (const src of ["alerts.yml", "logs/requests.jsonl#L3-8", "revenue.tsv", "cfg.json"]) {
+    const doc = parse(`=== data {#x src=${src}}\n===\n\nIt reads [[#x[0]["k"]]] and ![[#x[0]["k"]]].\n\n`
+      + "=== view {#v src=#x}\n===\n\n=== diagram {format=geml-chart data=#x type=bar x=k y=n}\n===\n");
+    assert.deepEqual(errs(doc), [], `${src}: nothing that addresses the block is an error`);
+    assert.ok(warns(doc).some((d) => d.code === "unchecked-cross-document-reference"), `${src}: the source is said to be unchecked`);
+  }
+});
+
 test("an http(s) src defers: no error, the chart over it defers, the renderer shows a placeholder", () => {
   const doc = parse('=== data {#h src=https://x.example/d.jsonl}\n===\n\n=== diagram {format=geml-chart data=#h type=bar x=t y=v}\n===\n');
   assert.equal(doc.diagnostics.length, 0);

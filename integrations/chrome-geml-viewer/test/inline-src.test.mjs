@@ -172,6 +172,60 @@ await test("a .csv or .tsv src= on a data block is inlined as records, with its 
   assert.equal(await inlineSrcTables(page, (s) => s, async () => "<html>404</html>"), page);
 });
 
+await test("a data route's `#L<start>[-<end>]` names lines of the FILE: it is fetched by its path and sliced", async () => {
+  // §3.2/§3.3: a `data` block's src= is a route, as a `code` block's is. The
+  // fragment narrows the file to lines, 1-based and inclusive; it names no
+  // block, so treating it as one left `src=log.jsonl#L3-8` never loaded.
+  const log = Array.from({ length: 10 }, (_, i) => JSON.stringify({ minute: `09:0${i}`, count: i })).join("\n") + "\n";
+  const raw = '=== data {#requests src=logs/requests.jsonl#L3-8}\n===\n\nFirst: ![[#requests[0]["minute"]]].\n';
+  assert.equal(hasSrcTable(raw), true, "a line-range route is a file source");
+  const asked = [];
+  const out = await inlineSrcTables(raw, (s) => s, async (u) => { asked.push(u); return log; });
+  assert.deepEqual(asked, ["logs/requests.jsonl"], "the path is fetched, without the fragment");
+  assert.match(out.split("\n")[0], /^=== data \{#requests format=jsonl\}$/, "the format comes from the path's extension");
+  const doc = parse(out);
+  assert.deepEqual(doc.diagnostics, []);
+  assert.deepEqual(doc.children[0].value.map((r) => r.minute), ["09:02", "09:03", "09:04", "09:05", "09:06", "09:07"]);
+
+  const one = await inlineSrcTables("=== data {#r src=logs/requests.jsonl#L10}\n===\n", (s) => s, async () => log);
+  assert.deepEqual(parse(one).children[0].value, [{ minute: "09:09", count: 9 }], "`#L<n>` is that one line");
+
+  // A range the file no longer has is not inlined: the block stays external,
+  // and the page shows its placeholder rather than a shorter slice.
+  for (const stale of ["#L9-12", "#L0-2", "#L5-3", "#Lx"]) {
+    const page = `=== data {#r src=logs/requests.jsonl${stale}}\n===\n`;
+    assert.equal(await inlineSrcTables(page, (s) => s, async () => log), page, `${stale}: left as written`);
+  }
+  // Any other fragment on a data route is the parser's `bad-source-range`: nothing is fetched.
+  const block = "=== data {#r src=other.geml#cfg}\n===\n";
+  assert.equal(hasSrcTable(block), false);
+});
+
+await test("a .yaml or .yml src= on a data block is inlined as yaml, with its format injected", async () => {
+  const yml = "channel: \"#ops\"\nrules:\n  - name: high-latency\n    for: 5m\nsilenced: no\n";
+  for (const src of ["alerts.yml", "alerts.yaml"]) {
+    const out = await inlineSrcTables(`=== data {#alerts src=${src}}\n===\n`, (s) => s, async () => yml);
+    assert.match(out.split("\n")[0], /format=yaml/, src);
+    const doc = parse(out);
+    assert.deepEqual(doc.diagnostics, [], src);
+    assert.equal(doc.children[0].value.rules[0].name, "high-latency", src);
+  }
+  const page = "=== data {#alerts src=alerts.yml}\n===\n";
+  assert.equal(await inlineSrcTables(page, (s) => s, async () => "<!doctype html><title>404</title>"), page, "an error page stays out");
+});
+
+await test("each block judges its own fetched body: a JSON body is a data file, never a table", async () => {
+  // The guard used to sit in the callers' fetchers, where a table's test
+  // (looksTabular) refused every JSON body — so `data {src=cfg.json}` never
+  // loaded in the browser. The inliner knows the block's type, so it decides.
+  const json = '{"service": "api", "port": 8140}';
+  const data = await inlineSrcTables("=== data {#cfg src=cfg.json}\n===\n", (s) => s, async () => json);
+  assert.deepEqual(parse(data).children[0].value, { service: "api", port: 8140 });
+  for (const raw of ["=== table {#t format=csv header=1 src=d.csv}\n===\n", "=== view {#v src=d.csv}\n===\n"]) {
+    assert.equal(await inlineSrcTables(raw, (s) => s, async () => '{"error": "not found"}'), raw, `${raw.slice(0, 10)}: a JSON error body stays out`);
+  }
+});
+
 await test("round 7: a fetched body that holds a labeled close is left external — it cannot end the block it is read into", async () => {
   // `=== #id` closes its block at ANY fence length (§3), so the longer fence
   // fenceFor picks does not contain it. Inlined, the lines after it were read

@@ -28,6 +28,31 @@ and is released under `viewer-v*` tags.
 
 ## [Unreleased]
 
+- **A coordinate into a `data` block whose `src=` file this run did not read
+  defers.** With no document resolver — the browser viewer, any `parse()`
+  without `resolveDoc` — the block was left unchecked with a warning, as
+  intended, but a coordinate or an inline projection into it was an
+  `unresolved-reference` error saying the block's body did not parse as
+  `json`. It defers now, as one into a remote source does, and as
+  `geml-parser-rs` already did.
+- **The browser viewer reads a data route's line range, a `.yaml` or `.yml`
+  source, and a `.json` one.** `src=log.jsonl#L3-8` was taken for a block
+  address and never fetched; the file is fetched by its path and sliced to
+  those lines, as the parser slices it. A `.yaml` or `.yml` source is inlined
+  as `yaml`. And a `.json` data file never loaded: the fetchers judged every
+  body by a table's test, which refuses JSON. Each block's body is judged by
+  its own type now.
+- **The browser viewer reads `src=` files beside a document opened from
+  disk.** A `file://` page is an opaque origin, so Chrome refused the content
+  script every read of a sibling `.csv`, `.jsonl` or `.yaml`, and each such
+  table, view and `data` block showed a "data not loaded" placeholder. The
+  background worker reads them now, as it already read an embedded sibling
+  `.geml`: only a `file://` URL at or below the document's directory, and
+  only a `.json`, `.jsonl`, `.yaml`, `.yml`, `.csv` or `.tsv` — the files the
+  parser itself opens for a `src=`. The manifest gains the `file:///*.<ext>`
+  host permissions those reads need; Chrome grants none of them until **Allow
+  access to file URLs** is on.
+
 - **Security audit, round 7 — the browser viewer.** A labeled close ends its
   block at any fence length, so no fence the inliner picks keeps `=== #id`
   inside the block: a fetched `.csv` holding `=== #d`, inlined into

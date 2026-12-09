@@ -13,12 +13,14 @@
   itself. Fonts and all rendering engines are bundled inside the extension.
 - One exception to "the same requests the page could make": a document opened
   from disk (`file://`) that embeds a sibling (`=== embed {src=other.geml#id}`)
-  cannot read that file itself — Chrome treats a `file://` page as an opaque
-  origin and refuses every cross-file read from it. The extension's background
-  worker performs that read instead, and only when the target is a `file://`
-  URL in the **same directory** as the open document and ends in `.geml`;
-  anything else is refused. The text is handed back to the page and goes
-  nowhere else.
+  or loads a data file (`src="data.csv"`) cannot read that file itself —
+  Chrome treats a `file://` page as an opaque origin and refuses every
+  cross-file read from it. The extension's background worker performs that
+  read instead, and only when the target is a `file://` URL in the **same
+  directory** as the open document (or below it) and ends in `.geml`, `.json`,
+  `.jsonl`, `.yaml`, `.yml`, `.csv` or `.tsv` — the files a GEML document can
+  name as content; anything else is refused. The text is handed back to the
+  page and goes nowhere else.
 - The `scripting` permission is used for exactly one thing: injecting the
   extension's own bundled mermaid renderer (`dist/mermaid.chunk.js`) into the
   tab when a document contains a mermaid diagram. It is loaded this way because
@@ -32,7 +34,11 @@
 - Host permissions are path-scoped to GEML URLs (`file:///*.geml*`,
   `*://*/*.geml*`): the extension can only run on URLs that point at a
   `.geml` / `.gemlhistory` file, on whatever site you open one. Even there,
-  a page that is not actually a GEML document is left untouched.
+  a page that is not actually a GEML document is left untouched. The
+  `file:///*.json`, `*.jsonl`, `*.yaml`, `*.yml`, `*.csv` and `*.tsv`
+  permissions exist only so the background worker can read the data files
+  described above; the extension runs on no such page, and Chrome grants none
+  of the `file://` permissions until you turn on **Allow access to file URLs**.
 - The extension has no accounts, no analytics, no ads, and no third-party
   services.
 

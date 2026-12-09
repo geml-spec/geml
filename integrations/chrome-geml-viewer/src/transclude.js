@@ -20,7 +20,7 @@
 //     fragment links are rewritten to point back at the source document.
 
 import { renderBlock, renderInlines, collectLabels, asBrowserReads } from "./render.js";
-import { hasSrcTable, inlineSrcTables, looksTabular } from "./inline-src.js";
+import { hasSrcTable, inlineSrcTables } from "./inline-src.js";
 import { CHAIN_DEPTH, resolveTarget, selectEmbed, glossaryFrom, parseCoordPath, projectCoord, metaView, inlineProjection } from "./parse-entry.js";
 import { translateSlice } from "./translate-browser.js";
 
@@ -690,10 +690,10 @@ async function fetchChildren(absUrl, state) {
         text = await inlineSrcTables(
           text,
           (src) => { try { return new URL(src, absUrl).href; } catch { return src; } },
+          // inlineSrcTables judges each body against its block's type.
           async (url) => {
             const t = await state.fetchText(url);
-            // looksTabular guards against an error page arriving as 200 text.
-            return typeof t === "string" && looksTabular(t) ? t : null;
+            return typeof t === "string" ? t : null;
           },
         );
       }

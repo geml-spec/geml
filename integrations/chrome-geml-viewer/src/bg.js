@@ -7,20 +7,25 @@
 // isolated world the content script runs in.
 // A content script on a `file://` page runs in the opaque origin `null`, and
 // Chrome refuses every cross-origin file read from there — so `=== embed
-// {src=sibling.geml#id}` could never load its target from disk, which is the
-// most ordinary way anyone tries the feature. The extension's own context has
-// the file permission the user granted, so the read happens here.
+// {src=sibling.geml#id}` could never load its target from disk, nor a table,
+// view or `data` block its `src=` file, which is the most ordinary way anyone
+// tries either feature. The extension's own context has the file permission
+// the user granted, so the read happens here.
 //
 // The confinement is re-derived HERE rather than trusted from the caller: the
-// target must be a `file://` URL under the SAME DIRECTORY as the tab that asked,
-// and must be a `.geml` document. That is the same rule content.js applies
+// target must be a `file://` URL under the SAME DIRECTORY as the tab that asked
+// (or below it), and must be a GEML document or a data file of a kind the
+// parser itself opens for a `src=` (§3.2). The parser never opens any other
+// extension, whatever `format=` says, so a document cannot point the relay at
+// a `.env` or a key file either. That is the same rule content.js applies
 // before asking, restated where it cannot be bypassed by whatever is running in
-// the page.
+// the page. manifest.json's file host permissions name the same extensions.
+const RELAYED_FILE = /\.geml[^/]*$|\.(?:json|jsonl|yaml|yml|csv|tsv)$/i;
 function fileReadAllowed(target, tabUrl) {
   let u, base;
   try { u = new URL(target); base = new URL(tabUrl ?? ""); } catch { return false; }
   if (base.protocol !== "file:" || u.protocol !== "file:") return false;
-  if (!/\.geml[^/]*$/i.test(u.pathname)) return false;
+  if (!RELAYED_FILE.test(u.pathname)) return false;
   return u.href.startsWith(base.href.slice(0, base.href.lastIndexOf("/") + 1));
 }
 
@@ -71,7 +76,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg && msg.type === "geml-read-file") {
     if (!fileReadAllowed(msg.url, sender.tab?.url)) {
-      sendResponse({ ok: false, error: "refused: not a sibling .geml file" });
+      sendResponse({ ok: false, error: "refused: not a .geml or data file beside this document" });
       return false;
     }
     fetch(msg.url)
