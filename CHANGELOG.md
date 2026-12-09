@@ -35,6 +35,7 @@ and is released under `viewer-v*` tags.
   as `yaml`. And a `.json` data file never loaded: the fetchers judged every
   body by a table's test, which refuses JSON. Each block's body is judged by
   its own type now.
+  *(`viewer-v1.4.2`, on its own track.)*
 - **The browser viewer reads `src=` files beside a document opened from
   disk.** A `file://` page is an opaque origin, so Chrome refused the content
   script every read of a sibling `.csv`, `.jsonl` or `.yaml`, and each such
@@ -47,6 +48,7 @@ and is released under `viewer-v*` tags.
   extensions. The manifest gains the `file:///*.<ext>`
   host permissions those reads need; Chrome grants none of them until **Allow
   access to file URLs** is on.
+  *(`viewer-v1.4.2`, on its own track.)*
 
 - **Security audit, round 7 — the browser viewer.** A labeled close ends its
   block at any fence length, so no fence the inliner picks keeps `=== #id`
@@ -56,11 +58,13 @@ and is released under `viewer-v*` tags.
   for. A source holding a line of that shape is left external. The static
   media page (`tools/media-page.mjs`) escapes the document's title and a
   `textarea`'s prefilled text, which were written into the page as markup.
+  *(`viewer-v1.4.2`, on its own track.)*
 
 - **The browser viewer inlines a `.csv` or `.tsv` data source.** A `data`
   block whose `src=` names one is fetched at render time and inlined with the
   `format=` its extension names, as a `.jsonl` one is; it was read as `json`
   and left external.
+  *(`viewer-v1.4.2`, on its own track.)*
 
 - **A form block in the browser viewer reads as a form (geml-form/v1,
   GEP-0008).** Its fields were transparent controls with faint borders. A
