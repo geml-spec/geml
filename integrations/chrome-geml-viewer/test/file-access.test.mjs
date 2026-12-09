@@ -144,6 +144,7 @@ test("bg relay: a .geml or a data file at or below the asking document's directo
     ...DATA_EXTENSIONS.map((e) => `file:///Users/a/docs/data.${e}`),
     "file:///Users/a/docs/logs/requests.jsonl",
     "file:///Users/a/docs/Export.CSV",
+    "file:///Users/a/docs/.geml/codemap/index.geml",
   ];
   for (const url of allowed) {
     const res = await r.ask(url, TAB);
@@ -154,7 +155,7 @@ test("bg relay: a .geml or a data file at or below the asking document's directo
   assert.deepEqual(r.fetched, allowed);
 });
 
-test("bg relay: any other file, a parent directory, another scheme or a non-file tab is refused unread", async () => {
+test("bg relay: any other file, a hidden directory, a parent directory, another scheme or a non-file tab is refused unread", async () => {
   const r = relay();
   const refused = [
     ["file:///Users/a/docs/.env", TAB],
@@ -168,6 +169,14 @@ test("bg relay: any other file, a parent directory, another scheme or a non-file
     ["https://site.test/docs/data.csv", TAB],
     ["file:///Users/a/docs/data.csv", "https://site.test/docs/report.geml"],
     ["file:///Users/a/docs/data.csv", undefined],
+    // Credentials kept under data extensions, in hidden directories below a
+    // document saved in a home directory — decoded, so `%2E` hides nothing.
+    ["file:///Users/a/.docker/config.json", "file:///Users/a/notes.geml"],
+    ["file:///Users/a/.config/gh/hosts.yml", "file:///Users/a/notes.geml"],
+    ["file:///Users/a/docs/%2Econfig/gh/hosts.yml", TAB],
+    ["file:///Users/a/docs/.env.json", TAB],
+    ["file:///Users/a/docs/data/.cache/rows.csv", TAB],
+    ["file:///Users/a/docs/%E0%A4%A.csv", TAB],
   ];
   for (const [url, tab] of refused) {
     const res = await r.ask(url, tab);

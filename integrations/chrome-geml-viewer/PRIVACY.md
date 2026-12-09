@@ -19,8 +19,10 @@
   read instead, and only when the target is a `file://` URL in the **same
   directory** as the open document (or below it) and ends in `.geml`, `.json`,
   `.jsonl`, `.yaml`, `.yml`, `.csv` or `.tsv` — the files a GEML document can
-  name as content; anything else is refused. The text is handed back to the
-  page and goes nowhere else.
+  name as content; anything else is refused. A data file in a hidden folder
+  (one whose name starts with `.`, such as `.config` or `.docker`, where tools
+  keep settings and credentials) is refused too. The text is handed back to
+  the page and goes nowhere else.
 - The `scripting` permission is used for exactly one thing: injecting the
   extension's own bundled mermaid renderer (`dist/mermaid.chunk.js`) into the
   tab when a document contains a mermaid diagram. It is loaded this way because

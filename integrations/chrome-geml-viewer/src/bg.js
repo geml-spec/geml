@@ -20,13 +20,29 @@
 // a `.env` or a key file either. That is the same rule content.js applies
 // before asking, restated where it cannot be bypassed by whatever is running in
 // the page. manifest.json's file host permissions name the same extensions.
-const RELAYED_FILE = /\.geml[^/]*$|\.(?:json|jsonl|yaml|yml|csv|tsv)$/i;
+//
+// A data file is read only where data is kept, not where a tool keeps its
+// settings: no segment between the document's directory and the file may be
+// hidden. `~/.docker/config.json`, `~/.config/gh/hosts.yml` and the like hold
+// credentials under data extensions, and a document saved in a home directory
+// would otherwise put them on the page. A GEML document is exempt — the code
+// graph lives in `.geml/codemap/`. Segments are judged decoded, so `%2Econfig`
+// is `.config`.
+const GEML_FILE = /\.geml[^/]*$/i;
+const DATA_FILE = /\.(?:json|jsonl|yaml|yml|csv|tsv)$/i;
 function fileReadAllowed(target, tabUrl) {
   let u, base;
   try { u = new URL(target); base = new URL(tabUrl ?? ""); } catch { return false; }
   if (base.protocol !== "file:" || u.protocol !== "file:") return false;
-  if (!RELAYED_FILE.test(u.pathname)) return false;
-  return u.href.startsWith(base.href.slice(0, base.href.lastIndexOf("/") + 1));
+  const dir = base.href.slice(0, base.href.lastIndexOf("/") + 1);
+  if (!u.href.startsWith(dir)) return false;
+  if (GEML_FILE.test(u.pathname)) return true;
+  if (!DATA_FILE.test(u.pathname)) return false;
+  return u.pathname.slice(new URL(dir).pathname.length).split("/").every((seg) => {
+    let name;
+    try { name = decodeURIComponent(seg); } catch { return false; }
+    return name !== "" && !name.startsWith(".");
+  });
 }
 
 // Reading a .geml from disk needs "Allow access to file URLs", which no

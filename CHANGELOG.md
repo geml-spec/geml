@@ -49,7 +49,9 @@ and is released under `viewer-v*` tags.
   background worker reads them now, as it already read an embedded sibling
   `.geml`: only a `file://` URL at or below the document's directory, and
   only a `.json`, `.jsonl`, `.yaml`, `.yml`, `.csv` or `.tsv` — the files the
-  parser itself opens for a `src=`. The manifest gains the `file:///*.<ext>`
+  parser itself opens for a `src=` — and never one below a hidden folder
+  (`.config`, `.docker`), where tools keep credentials under those very
+  extensions. The manifest gains the `file:///*.<ext>`
   host permissions those reads need; Chrome grants none of them until **Allow
   access to file URLs** is on.
 
