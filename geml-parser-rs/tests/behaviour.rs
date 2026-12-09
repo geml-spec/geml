@@ -142,7 +142,9 @@ fn coordinates_on_every_kind_of_block() {
         assert_eq!(codes(&format!("{data}{bad}")), vec!["unresolved-reference:error"], "{bad}");
     }
     // A block whose units arrive at render time, or did not parse, is not checked.
-    clean("=== table {#e src=rows.csv}\n===\n\n[[#e[3][\"x\"]]]");
+    // With no resolver the file is not read (said once, at the block), and a
+    // coordinate into it defers, as one into a remote source does (§3.3).
+    assert_eq!(codes("=== table {#e src=rows.csv}\n===\n\n[[#e[3][\"x\"]]]"), vec!["unchecked-cross-document-reference:warning"]);
     assert_eq!(codes("=== data {#b}\n{,}\n===\n\n[[#b[\"x\"]]]"), vec!["data-parse:error"]);
     // Headings, prose, embeds and other blocks hold no units.
     assert_eq!(codes("# H {#h}\n\n[[#h[1]]]"), vec!["unresolved-reference:error"]);
@@ -205,7 +207,10 @@ fn data_blocks() {
     // §3.2: an extension nothing claims is never opened; the block defers.
     assert_eq!(codes("=== data {src=a.txt}\n==="), vec!["data-format-no-engine:warning"]);
     assert_eq!(codes("=== data {src=\"ftp://x/a.json\"}\n==="), vec!["unresolvable-data-source:error"]);
-    clean("=== data {src=\"https://x/a.json\"}\n===\n\n=== data {src=log.jsonl#L2-9}\n===");
+    // A remote source is the renderer's; a local one with no resolver is not
+    // read, and that is said.
+    clean("=== data {src=\"https://x/a.json\"}\n===");
+    assert_eq!(codes("=== data {src=log.jsonl#L2-9}\n==="), vec!["unchecked-cross-document-reference:warning"]);
     // `edn` has the reference implementation's reading (crate::edn); `toml` none.
     clean("=== data {format=edn}\n{:a [1 #{2}]}\n===");
     assert_eq!(codes("=== data {format=edn}\n(1)\n==="), vec!["data-parse:error"]);
@@ -268,7 +273,14 @@ fn code_routes() {
     assert_eq!(codes("=== code {src=a.rs}\nx\n==="), vec!["code-src-and-body:error"]);
     assert_eq!(codes("=== code {src=\"javascript:x\"}\n==="), vec!["bad-code-source:error"]);
     assert_eq!(codes("=== code {src=a.rs#L5-3}\n==="), vec!["bad-source-range:error"]);
-    clean("=== code {src=a.rs#L1-2 lang=rust}\n===\n\n=== code {src=\"https://x/a.rs\"}\n===\n\n=== code {src=a.rs}\n===");
+    clean("=== code {src=\"https://x/a.rs\"}\n===");
+    assert_eq!(
+        codes("=== code {src=a.rs#L1-2 lang=rust}\n===\n\n=== code {src=a.rs}\n==="),
+        vec!["unchecked-cross-document-reference:warning", "unchecked-cross-document-reference:warning"]
+    );
+    // With a body the route is not read at all: the block is in error, and
+    // there is nothing left unchecked to say.
+    assert_eq!(codes("=== code {src=a.rs}\nbody\n==="), vec!["code-src-and-body:error"]);
 }
 
 #[test]
@@ -288,9 +300,21 @@ fn diagrams_and_charts() {
     assert_eq!(chart("data=#t type=bar x=Id y=N size=N"), vec!["chart-unused-channel:warning"]);
     assert_eq!(chart("type=bar x=Id y=N"), vec!["chart-missing-data:error"]);
     assert_eq!(chart("data=#nope type=bar x=Id y=N"), vec!["unresolved-reference:error"]);
-    assert_eq!(chart("data=rows.csv type=bar x=Id y=N"), Vec::<String>::new());
+    assert_eq!(chart("data=rows.csv type=bar x=Id y=N"), vec!["unchecked-cross-document-reference:warning"]);
     assert_eq!(chart("data=#t type=bar x=Id y=Q"), vec!["chart-unknown-column:error"]);
     assert_eq!(chart("data=#t type=bar x=Id y=N rows=summary"), vec!["chart-missing-summary-row:error"]);
+    // §7.1: a channel the type does not draw is a warning — only of a known
+    // type — and what it names is no column the data must hold.
+    assert_eq!(chart("data=#t type=pie x=Id y=N series=Id"), vec!["chart-unused-channel:warning"]);
+    assert_eq!(chart("data=#t type=pie x=Id y=N,N"), vec!["chart-unused-channel:warning"]);
+    assert_eq!(chart("data=#t type=bar x=Id y=N size=Nope"), vec!["chart-unused-channel:warning"]);
+    assert_eq!(chart("data=#t type=donut x=Id y=N size=N"), vec!["chart-unknown-type:error"]);
+    assert_eq!(chart("data=#t x=Nope y=N"), vec!["chart-missing-type:error", "chart-unknown-column:error"]);
+    // The attributes are the chart's own, and are checked whatever becomes of
+    // its data; only the columns wait for it.
+    let deferred = |a: &str| codes(&format!("=== data {{#d src=\"https://x/d.json\"}}\n===\n\n=== diagram {{format=geml-chart data=#d {a}}}\n==="));
+    assert_eq!(deferred("x=a"), vec!["chart-missing-channel:error", "chart-missing-type:error"]);
+    assert_eq!(deferred("type=bar x=Nope y=Nope"), Vec::<String>::new());
     assert_eq!(chart("data=#t type=bar x=Id y=N rows=all"), vec!["chart-summary-row-unavailable:warning"]);
     assert_eq!(chart("data=#t type=bar x=N y=S"), vec!["chart-non-numeric-value:error"]);
     assert_eq!(codes("=== note {#n}\nx\n===\n\n=== diagram {format=geml-chart data=#n type=bar x=a y=b}\n==="), vec!["chart-data-not-a-table:error"]);
@@ -309,7 +333,8 @@ fn diagrams_and_charts() {
 
 #[test]
 fn table_forms_and_their_errors() {
-    assert_eq!(codes("=== table {src=a.csv format=csv}\na\n==="), vec!["table-src-and-body:error"]);
+    // A table reads its `src=` even beside a body; with no resolver it cannot.
+    assert_eq!(codes("=== table {src=a.csv format=csv}\na\n==="), vec!["table-src-and-body:error", "unchecked-cross-document-reference:warning"]);
     assert_eq!(codes("=== table {src=#x}\n==="), vec!["table-source-is-block:error"]);
     assert_eq!(codes("=== table {format=xml}\n| a |\n==="), vec!["unknown-table-format:warning"]);
     assert_eq!(codes("=== table {delim=\";\"}\n| a |\n==="), vec!["ignored-table-delimiter:warning"]);

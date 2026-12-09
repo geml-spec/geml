@@ -267,8 +267,12 @@ fn read_source(src: &str, written: Option<&str>, line: usize, diags: &mut Diags,
         );
         return Read::Deferred;
     };
-    // No host to read the file with: unchecked here, read where there is one.
-    let Some((host, from)) = host else { return Read::Deferred };
+    // No host to read the file with: unchecked here, and said so, as for a
+    // reference into another document; what addresses the block defers.
+    let Some((host, from)) = host else {
+        diags.push("unchecked-cross-document-reference", line, format!("`src={src}` was not read: no document resolver was given"));
+        return Read::Deferred;
+    };
     let Some(text) = route::read(host, from, &route.path) else {
         diags.push("unresolvable-data-source", line, format!("`src={src}` could not be read"));
         return Read::Failed;

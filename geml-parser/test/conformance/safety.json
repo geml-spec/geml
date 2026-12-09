@@ -63,5 +63,7 @@
     "name": "a legitimate embed target survives",
     "geml": "=== embed {src=other.geml#sect}\n===\n",
     "want": "embed(\"other.geml#sect\")"
-  }
+  },
+  {"name":"a code block with a body beside its src= is in error whatever the file holds, and its route is not read","geml":"=== code {src=a.py}\nbody\n===\n\n=== code {src=gone.py#L5}\nbody\n===\n","want":"block:code block:code","diagnostics":["code-src-and-body:error","code-src-and-body:error"]},
+  {"name":"with no document resolver a code block's route is not read, and a warning says so; a remote one is the renderer's","geml":"=== code {src=a.py#L1-2}\n===\n\n=== code {src=https://example.test/a.py}\n===\n","want":"block:code block:code","diagnostics":["unchecked-cross-document-reference:warning"]}
 ]

@@ -275,5 +275,51 @@
     "geml": "=== data {#d format=json}\n[{\"a\":\"x\",\"b\":null},{\"a\":\"y\",\"b\":2}]\n===\n\n=== diagram {#c format=geml-chart type=bar data=#d x=a y=b}\n===\n",
     "want": "data([{\"a\":\"x\",\"b\":null},{\"a\":\"y\",\"b\":2}]) block:diagram",
     "diagnostics": []
+  },
+  {
+    "name": "with no document resolver a data block's local src= is not read: a warning says so, the block has no value tree, and a coordinate or a view into it defers",
+    "geml": "=== data {#d src=d.json}\n===\n\nSee [[#d[\"a\"]]] and ![[#d[\"b\"]]].\n",
+    "want": "block:data \"See \" ref(\"#d[\\\"a\\\"]\") \" and \" project(\"#d[\\\"b\\\"]\") \".\"",
+    "diagnostics": [
+      "unchecked-cross-document-reference:warning"
+    ]
+  },
+  {
+    "name": "a data block that carries a body beside its src= keeps the body and reads no route, so nothing is left unchecked",
+    "geml": "=== data {#d src=d.json}\n{\"a\": 1}\n===\n",
+    "want": "data({\"a\":1})",
+    "diagnostics": [
+      "data-src-and-body:error"
+    ]
+  },
+  {
+    "name": "a chart over data that is not here still has its own attributes checked, each on its own; only the columns wait for the data",
+    "geml": "=== data {#r src=https://example.test/r.json}\n===\n\n=== diagram {format=geml-chart data=#r x=a}\n===\n\n=== diagram {format=geml-chart data=#r type=pie3d x=Nope y=Nope size=z rows=both}\n===\n\n=== diagram {format=geml-chart data=#r type=bar x=Nope y=Nope}\n===\n",
+    "want": "block:data block:diagram block:diagram block:diagram",
+    "diagnostics": [
+      "chart-missing-type:error",
+      "chart-missing-channel:error",
+      "chart-unknown-type:error",
+      "chart-unknown-rows-scope:error"
+    ]
+  },
+  {
+    "name": "a chart over a local data file this run does not read: the file is not checked, and the chart's attributes are",
+    "geml": "=== data {#d src=d.json}\n===\n\n=== diagram {format=geml-chart data=#d y=b}\n===\n\n=== diagram {format=geml-chart data=rows.csv type=bar x=a y=b}\n===\n",
+    "want": "block:data block:diagram block:diagram",
+    "diagnostics": [
+      "unchecked-cross-document-reference:warning",
+      "chart-missing-type:error",
+      "chart-missing-channel:error",
+      "unchecked-cross-document-reference:warning"
+    ]
+  },
+  {
+    "name": "a chart data= file in a scheme other than http(s) is refused whether or not there is a resolver",
+    "geml": "=== diagram {format=geml-chart data=ftp://example.test/r.csv type=bar x=a y=b}\n===\n",
+    "want": "block:diagram",
+    "diagnostics": [
+      "unresolvable-table-source:error"
+    ]
   }
 ]

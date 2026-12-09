@@ -52,64 +52,98 @@ function str(v: Value | undefined): string | undefined {
   return v === undefined ? undefined : typeof v === "string" ? v : String(v);
 }
 
-export function buildChart(attrs: Record<string, Value>, table: TableModel): ChartResult {
+// §7.1: what a chart's own attributes say, apart from any data. Each problem
+// is its own diagnostic, and none of them waits for the data: a chart whose
+// data is remote, not read in this run, or broken still has a `type` and its
+// channels written in the document, and §7.1 defers only the checks against
+// the columns. `drawn` is what is checked against the data when it is here —
+// `x`, every `y` column as written, and `series` or `size` where the type
+// draws them; a channel the type does not draw is a warning, not a column.
+export const ATTRIBUTE_CODES: ReadonlySet<DiagnosticCode> = new Set<DiagnosticCode>([
+  "chart-missing-type", "chart-unknown-type", "chart-unknown-rows-scope",
+  "chart-missing-channel", "chart-empty-channel", "chart-unused-channel",
+]);
+export interface ChartAttributes {
+  diagnostics: ChartDiag[];
+  /** The columns the data must hold, as the attributes name them. */
+  drawn: string[];
+  /** Of those, the ones whose cells must be numbers: every `y` column, and `size` where drawn. */
+  values: string[];
+  /** What the chart draws, when its attributes hold no error. */
+  spec: { type: ChartType; x: string; y: string[]; series?: string; size?: string; rows: RowScope } | null;
+}
+export function chartAttributes(attrs: Record<string, Value>): ChartAttributes {
   const diagnostics: ChartDiag[] = [];
   const err = (code: DiagnosticCode, m: string) => diagnostics.push({ severity: "error", code, message: m });
   const warn = (code: DiagnosticCode, m: string) => diagnostics.push({ severity: "warning", code, message: m });
-  const fail = (): ChartResult => ({ model: null, diagnostics });
 
   const typeRaw = str(attrs["type"]);
-  if (!typeRaw) { err("chart-missing-type", "chart: missing `type`"); return fail(); }
-  if (!TYPES.has(typeRaw as ChartType)) {
-    err("chart-unknown-type", `chart: unknown type \`${typeRaw}\` (supported: bar, line, area, pie, scatter; use format=vega-lite for others)`);
-    return fail();
-  }
-  const type = typeRaw as ChartType;
+  let type: ChartType | undefined;
+  if (!typeRaw) err("chart-missing-type", "chart: missing `type`");
+  else if (!TYPES.has(typeRaw as ChartType)) err("chart-unknown-type", `chart: unknown type \`${typeRaw}\` (supported: bar, line, area, pie, scatter; use format=vega-lite for others)`);
+  else type = typeRaw as ChartType;
 
-  // Validate rows scope up front so a bad value is reported even when a column
-  // name is also wrong.
-  const rowsAttr = (str(attrs["rows"]) ?? "data") as RowScope;
-  if (!["data", "all", "summary"].includes(rowsAttr)) { err("chart-unknown-rows-scope", `chart: unknown rows scope \`${rowsAttr}\` (data|all|summary)`); return fail(); }
+  const rows = (str(attrs["rows"]) ?? "data") as RowScope;
+  if (!["data", "all", "summary"].includes(rows)) err("chart-unknown-rows-scope", `chart: unknown rows scope \`${rows}\` (data|all|summary)`);
 
   const x = str(attrs["x"]);
   const yRaw = str(attrs["y"]);
   if (!x) err("chart-missing-channel", "chart: missing required channel `x`");
   if (!yRaw) err("chart-missing-channel", "chart: missing required channel `y`");
-  if (!x || !yRaw) return fail();
+  const y = yRaw === undefined ? [] : yRaw.split(",").map((c) => c.trim()).filter((c) => c !== "");
+  if (yRaw !== undefined && y.length === 0) err("chart-empty-channel", "chart: `y` lists no columns");
 
-  let y = yRaw.split(",").map((s) => s.trim()).filter((s) => s !== "");
-  if (y.length === 0) { err("chart-empty-channel", "chart: `y` lists no columns"); return fail(); }
+  // What is not drawn is said only of a known type: with none, nothing is
+  // drawn that the type would leave out.
+  const series = type !== undefined && USES[type].has("series") ? str(attrs["series"]) : undefined;
+  const size = type !== undefined && USES[type].has("size") ? str(attrs["size"]) : undefined;
+  if (type !== undefined) {
+    if (attrs["size"] !== undefined && size === undefined) warn("chart-unused-channel", `chart: \`size\` is ignored for type \`${type}\``);
+    if (attrs["series"] !== undefined && series === undefined) warn("chart-unused-channel", `chart: \`series\` is ignored for type \`${type}\``);
+    if (type === "pie" && y.length > 1) warn("chart-unused-channel", "chart: pie draws a single `y`; the further columns are ignored");
+  }
 
-  // Wrong-channel warnings (channel present but unused by this type).
-  if (attrs["size"] !== undefined && !USES[type].has("size")) warn("chart-unused-channel", `chart: \`size\` is ignored for type \`${type}\``);
-  if (attrs["series"] !== undefined && !USES[type].has("series")) warn("chart-unused-channel", `chart: \`series\` is ignored for type \`${type}\``);
-  if (type === "pie" && y.length > 1) { warn("chart-unused-channel", "chart: pie uses a single `y`; extra columns ignored"); y = [y[0]!]; }
+  const drawn = [...(x ? [x] : []), ...y, ...(series ? [series] : []), ...(size ? [size] : [])];
+  const values = [...y, ...(size ? [size] : [])];
+  const ok = type !== undefined && x !== undefined && y.length > 0 && !diagnostics.some((d) => d.severity === "error");
+  const spec = ok ? { type: type!, x: x!, y: type === "pie" ? [y[0]!] : y, rows, ...(series ? { series } : {}), ...(size ? { size } : {}) } : null;
+  return { diagnostics, drawn, values, spec };
+}
 
-  // Optional channels, only when used by this type.
-  const series = USES[type].has("series") ? str(attrs["series"]) : undefined;
-  const size = USES[type].has("size") ? str(attrs["size"]) : undefined;
+export function buildChart(attrs: Record<string, Value>, table: TableModel): ChartResult {
+  const own = chartAttributes(attrs);
+  const diagnostics: ChartDiag[] = [...own.diagnostics];
+  const err = (code: DiagnosticCode, m: string) => diagnostics.push({ severity: "error", code, message: m });
+  const warn = (code: DiagnosticCode, m: string) => diagnostics.push({ severity: "warning", code, message: m });
+  const fail = (): ChartResult => ({ model: null, diagnostics });
 
-  // Resolve columns by header name (x, y, and any used optional channels).
+  // The data is checked whatever the attributes got wrong: a missing `type`
+  // and a misspelt column are two mistakes, and both are reported. Each check
+  // stands on its own — every column the chart draws, the summary row the
+  // `rows` scope asks for, and each value column over the rows charted.
   const idx = (name: string) => table.columns.indexOf(name);
-  for (const name of [x, ...y, ...(series ? [series] : []), ...(size ? [size] : [])]) {
+  for (const name of own.drawn) {
     if (idx(name) < 0) err("chart-unknown-column", `chart: column \`${name}\` not found in table`);
   }
-  if (diagnostics.some((d) => d.severity === "error")) return fail();
-
-  // Select rows per scope.
-  let picked: TableCell[][];
+  const rowsAttr = (str(attrs["rows"]) ?? "data") as RowScope;
+  let picked: TableCell[][] = table.rows;
   if (rowsAttr === "summary") {
-    if (!table.summary) { err("chart-missing-summary-row", "chart: rows=summary but the table has no summary row"); return fail(); }
-    picked = [table.summary];
+    if (!table.summary) err("chart-missing-summary-row", "chart: rows=summary but the table has no summary row");
+    else picked = [table.summary];
   } else if (rowsAttr === "all") {
     if (!table.summary) warn("chart-summary-row-unavailable", "chart: rows=all but the table has no summary row; using data rows");
-    picked = table.summary ? [...table.rows, table.summary] : table.rows;
-  } else {
-    picked = table.rows;
+    else picked = [...table.rows, table.summary];
   }
+  for (const c of new Set(own.values)) {
+    const i = idx(c);
+    if (i < 0) continue;
+    const at = picked.findIndex((row) => (row[i]?.text ?? "") !== "" && typeof row[i]?.value !== "number");
+    if (at >= 0) err("chart-non-numeric-value", `chart: non-numeric value in row ${at + 1} of \`${c}\``);
+  }
+  if (own.spec === null || diagnostics.some((d) => d.severity === "error")) return fail();
+  const { type, x, y, series, size } = own.spec;
 
-  // Normalize: x text + numeric y/size columns; series text. A non-empty
-  // non-numeric value in a numeric column is always an error; a row with an
+  // Normalize: x text + numeric y/size columns; series text. A row with an
   // empty numeric cell is skipped (no data point).
   const numCols = [...y, ...(size ? [size] : [])];
   const xi = idx(x);
@@ -121,9 +155,6 @@ export function buildChart(attrs: Record<string, Value>, table: TableModel): Cha
   for (const c of numCols) numbers[c] = [];
   for (const row of picked) {
     const cells = numIs.map((i) => row[i]);
-    if (cells.some((cell) => (cell?.text ?? "") !== "" && typeof cell?.value !== "number")) {
-      err("chart-non-numeric-value", "chart: non-numeric value in a y column"); return fail();
-    }
     if (cells.some((cell) => (cell?.text ?? "") === "")) continue;
     categories.push(row[xi]?.text ?? "");
     numIs.forEach((i, j) => numbers[numCols[j]!]!.push(row[i]!.value as number));

@@ -26,7 +26,7 @@ import type { DiagnosticCode } from "./diagnostics.js";
 import { type Attrs, type Value, coerce, duplicateNames, nfd, oddNames, parseAttrs } from "./attrs.js";
 import { type Inline, type Ref, type RefSink, META_REF_SRC, parseInline , isSafeUrl, schemeOf, lineOf, backtickRun, findCodeSpanClose, markOf, expandMarks } from "./inline.js";
 import { type RecordRelation, type TableDiag, type TableModel, copyCell, delimitedFormatOf, delimitedRecords, deriveView, parseTable, recordRelation, trimWhiteSpace } from "./table.js";
-import { type ChartModel, USES, buildChart } from "./chart.js";
+import { type ChartModel, ATTRIBUTE_CODES, buildChart, chartAttributes } from "./chart.js";
 import { mdToGeml } from "./from-md.js";
 import { type NumberRead, parseYaml } from "./yaml.js";
 import { parseEdn } from "./edn.js";
@@ -2360,6 +2360,12 @@ function chartSourceTable(
     // the same state a remote-sourced table leaves behind.
     return null;
   }
+  // Any other scheme is refused, resolver or none (§3.3): it is the
+  // document's mistake, not this run's.
+  if (scheme !== null) {
+    ctx.diags.push({ severity: "error", code: "unresolvable-table-source", message: `geml-chart: data source \`${target}\` names a disallowed URL scheme`, line });
+    return null;
+  }
   if (!opts.resolveDoc) {
     ctx.diags.push({ severity: "warning", code: "unchecked-cross-document-reference", message: `geml-chart: data source \`${target}\` not checked (no document resolver)`, line });
     return null;
@@ -2779,8 +2785,12 @@ function resolveTableSources(ctx: Ctx, opts: ParseOptions): void {
       err(line, "unresolvable-table-source", `table source \`${target}\` names a disallowed URL scheme`);
       continue;
     }
+    // §3.3: with no resolver the file is not read, and whether it holds a
+    // table depends on the processor, not the document — as for a remote one.
+    // The block has no model, not an empty one, and what reads it defers.
     if (!opts.resolveDoc) {
       ctx.diags.push({ severity: "warning", code: "unchecked-cross-document-reference", message: `table source \`${target}\` not checked (no document resolver)`, line });
+      deferBlock(block, ctx);
       continue;
     }
     if (overBudget(ctx, line, `table source \`${target}\``)) continue;
@@ -2975,9 +2985,10 @@ function resolveViewSources(ctx: Ctx, opts: ParseOptions): void {
         // §3.3: a source that defers takes its consumer with it.
         return source.table ?? "defer";
       }
+      // Not read with no resolver: the view defers, as over a remote source (§3.3).
       if (!opts.resolveDoc) {
         ctx.diags.push({ severity: "warning", code: "unchecked-cross-document-reference", message: `view source \`${target}\` not checked (no document resolver)`, line });
-        return null;
+        return "defer";
       }
       // Refused BEFORE the remote document is parsed, because parsing is where
       // the recursion lives. The stack is in root-relative coordinates, the same
@@ -3023,7 +3034,7 @@ function resolveViewSources(ctx: Ctx, opts: ParseOptions): void {
     }
     if (!opts.resolveDoc) {
       ctx.diags.push({ severity: "warning", code: "unchecked-cross-document-reference", message: `view source \`${target}\` not checked (no document resolver)`, line });
-      return null;
+      return "defer";
     }
     if (overBudget(ctx, line, `view source \`${target}\``)) return null;
     const text = opts.resolveDoc(target);
@@ -3609,6 +3620,13 @@ function resolveCodeSources(ctx: Ctx, opts: ParseOptions): void {
     const route = parseSourceRoute(target, "code", line, ctx);
     if (route === null) continue;
     const { path, from, to } = route;
+    // §3.3: a code block carries `src=` or a body, never both. With a body the
+    // block is in error whatever the file holds, and the body is kept: the
+    // route is not read, as a `data` block's is not.
+    if ((block.raw ?? []).some((l) => l.trim() !== "")) {
+      ctx.diags.push({ severity: "error", code: "code-src-and-body", message: `code: carries both \`src=\` and an inline body; exactly one is permitted`, line });
+      continue;
+    }
     if (!opts.resolveDoc) {
       ctx.diags.push({ severity: "warning", code: "unchecked-cross-document-reference", message: `code source \`${target}\` not checked (no document resolver)`, line });
       continue;
@@ -3627,15 +3645,7 @@ function resolveCodeSources(ctx: Ctx, opts: ParseOptions): void {
     }
     const slice = sliceSourceRange(text, { from, to }, target, "code", line, ctx);
     if (slice === null) continue;
-    const hasBody = (block.raw ?? []).some((l) => l.trim() !== "");
-    if (hasBody) {
-      // A code block must not carry both src= and an inline body (§3.3).
-      ctx.diags.push({ severity: "error", code: "code-src-and-body",
-        message: `code: carries both \`src=\` and an inline body; exactly one is permitted`,
-        line });
-    } else {
-      block.raw = slice;
-    }
+    block.raw = slice;
   }
 }
 
@@ -3730,19 +3740,11 @@ function recordsToTable(value: DataValue, attrs: Record<string, Value>, line: nu
   if ("fault" in made) return fail(`data target is no record array: ${made.fault}`);
   if (made.diag) { ctx.diags.push({ ...made.diag, line }); return null; }
   const records = value as { [k: string]: DataValue }[];
-  // Only the channels this chart TYPE reads are "referenced" (§7.1): a stray
-  // size= on a bar chart is buildChart's chart-unused-channel WARNING, and the
-  // projection must not turn it into an error a table source would not raise.
-  // An unknown/missing type validates x/y only; buildChart reports the type.
-  const typeAttr = String(attrs["type"] ?? "");
-  const uses = (USES as Partial<Record<string, Set<string>>>)[typeAttr] ?? new Set(["x", "y"]);
-  const channels: string[] = [];
-  for (const c of ["x", "y", "size", "series"]) {
-    if (!uses.has(c)) continue;
-    const v = attrs[c];
-    if (typeof v === "string") for (const name of v.split(",").map((s) => s.trim()).filter(Boolean)) channels.push(name);
-  }
-  for (const col of channels) {
+  // Only the columns the chart draws are "referenced" (§7.1), the ones
+  // chartAttributes names: a stray size= on a bar chart is a
+  // chart-unused-channel WARNING, and the projection must not turn it into an
+  // error a table source would not raise.
+  for (const col of chartAttributes(attrs).drawn) {
     for (let i = 0; i < records.length; i++) {
       const v = Object.hasOwn(records[i]!, col) ? records[i]![col] : undefined;
       // §6.1: `null` is an empty cell of the relation, as it is for a view.
@@ -3758,6 +3760,10 @@ function recordsToTable(value: DataValue, attrs: Record<string, Value>, line: nu
 // scan so that `data=#id` may point at a table defined anywhere in the doc.
 function resolveCharts(ctx: Ctx, opts: ParseOptions): void {
   for (const { block, line } of ctx.charts ?? []) {
+    // §7.1: the chart's own attributes first, whatever becomes of its data —
+    // remote, not read in this run, or broken, a chart still has the `type`
+    // and the channels the document wrote. Only the columns wait for the data.
+    for (const d of chartAttributes(block.attrs).diagnostics) ctx.diags.push({ ...d, line });
     const ref = typeof block.attrs["data"] === "string" ? (block.attrs["data"] as string).trim() : "";
     if (ref === "" || ref === "#") { ctx.diags.push({ severity: "error", code: "chart-missing-data", message: "geml-chart: missing `data=#id`", line }); continue; }
 
@@ -3866,7 +3872,8 @@ function resolveCharts(ctx: Ctx, opts: ParseOptions): void {
     }
     const { model, diagnostics } = buildChart(block.attrs, table);
     if (model) block.chart = model;
-    for (const d of diagnostics) ctx.diags.push({ ...d, line });
+    // What the attributes say was said above, once.
+    for (const d of diagnostics) if (!ATTRIBUTE_CODES.has(d.code)) ctx.diags.push({ ...d, line });
   }
 }
 

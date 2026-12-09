@@ -1338,7 +1338,13 @@ fn check_code_route(src: &str, fetch: bool, r: &Resolver, line: usize, diags: &m
             return;
         }
     };
-    let (Some(host), false, true) = (r.host, remote, fetch) else { return };
+    if remote || !fetch {
+        return;
+    }
+    let Some(host) = r.host else {
+        diags.push("unchecked-cross-document-reference", line, format!("`src={src}` was not read: no document resolver was given"));
+        return;
+    };
     match crate::route::read(host, &r.name, &route.path) {
         None => diags.push("unresolvable-code-source", line, format!("`src={src}` could not be read, so it was not checked")),
         Some(text) => {
@@ -1396,19 +1402,41 @@ fn check_diagram(s: &Snap, r: &Resolver, diags: &mut Diags) {
     if s.attr_text("y").is_some() && ys.is_empty() {
         diags.push("chart-empty-channel", line, "the `y` channel lists no columns");
     }
-    if s.attr_text("size").is_some() && ty.as_deref() != Some("scatter") {
-        diags.push("chart-unused-channel", line, "`size` is drawn by a scatter chart only; it is ignored");
+    // §7.1: a channel the type does not draw is a warning — said only of a
+    // known type, since with none nothing is drawn that a type would leave out.
+    let known = ty.as_deref().filter(|t| CHART_TYPES.contains(t));
+    let draws_series = matches!(known, Some("bar" | "line" | "area" | "scatter"));
+    let draws_size = known == Some("scatter");
+    if let Some(t) = known {
+        if s.attr_text("size").is_some() && !draws_size {
+            diags.push("chart-unused-channel", line, format!("`size` is drawn by a scatter chart only; it is ignored for `type={t}`"));
+        }
+        if s.attr_text("series").is_some() && !draws_series {
+            diags.push("chart-unused-channel", line, format!("`series` is not drawn by `type={t}`; it is ignored"));
+        }
+        if t == "pie" && ys.len() > 1 {
+            diags.push("chart-unused-channel", line, "a pie draws a single `y`; the further columns are ignored");
+        }
     }
     let Some(data) = s.attr_text("data") else {
         diags.push("chart-missing-data", line, "a `geml-chart` declares no `data=`");
         return;
     };
-    let named: Vec<String> = ["x", "series", "size"].iter().filter_map(|c| s.attr_text(c)).chain(ys.iter().cloned()).collect();
+    // The columns the data must hold: `x`, every `y` column as written, and
+    // `series` or `size` where the type draws them.
+    let named: Vec<String> = s
+        .attr_text("x")
+        .into_iter()
+        .chain(ys.iter().cloned())
+        .chain(s.attr_text("series").filter(|_| draws_series))
+        .chain(s.attr_text("size").filter(|_| draws_size))
+        .collect();
+    let values: Vec<String> = ys.iter().cloned().chain(s.attr_text("size").filter(|_| draws_size)).collect();
     let (doc, anchor) = match data.split_once('#') {
         Some((d, a)) if d.is_empty() || is_geml_doc(d) => (if d.is_empty() { None } else { Some(d) }, a),
         _ => {
             let Some(t) = chart_file(&data, &named, r, line, diags) else { return };
-            check_columns(&t, &named, &ys, &rows, line, diags);
+            check_columns(&t, &named, &values, &rows, line, diags);
             return;
         }
     };
@@ -1444,7 +1472,7 @@ fn check_diagram(s: &Snap, r: &Resolver, diags: &mut Diags) {
             }
         },
     };
-    check_columns(table, &named, &ys, &rows, line, diags);
+    check_columns(table, &named, &values, &rows, line, diags);
 }
 
 /// A record array as a chart reads it (§7.1): `Ok(None)` when the value
@@ -1521,7 +1549,10 @@ fn chart_file(data: &str, named: &[String], r: &Resolver, line: usize, diags: &m
             None
         }
         None => {
-            let host = r.host?;
+            let Some(host) = r.host else {
+                diags.push("unchecked-cross-document-reference", line, format!("`data={data}` was not read: no document resolver was given"));
+                return None;
+            };
             let Some(text) = crate::host::read_from(host, &r.name, data) else {
                 diags.push("unresolvable-data-source", line, format!("`data={data}` could not be read"));
                 return None;
@@ -1547,23 +1578,33 @@ fn chart_file(data: &str, named: &[String], r: &Resolver, line: usize, diags: &m
 
 /// The columns a chart names, the rows it asks for, and the values its `y`
 /// channel draws.
-fn check_columns(t: &Table, named: &[String], ys: &[String], rows: &str, line: usize, diags: &mut Diags) {
+/// The checks against the data (§7.1), each on its own: every column the
+/// chart draws, the summary row its `rows` scope asks for, and each value
+/// column over the rows charted.
+fn check_columns(t: &Table, named: &[String], values: &[String], rows: &str, line: usize, diags: &mut Diags) {
     for c in named {
         if !t.columns.contains(c) {
             diags.push("chart-unknown-column", line, format!("the chart names `{c}`, and the table has no such column"));
         }
     }
-    match rows {
-        "summary" if t.summary.is_none() => diags.push("chart-missing-summary-row", line, "`rows=summary` was asked for and the table has no summary row"),
-        "all" if t.summary.is_none() => {
-            diags.push("chart-summary-row-unavailable", line, "`rows=all` was asked for and the table has no summary row; the data rows are charted alone")
+    let charted: Vec<&crate::model::Row> = match (rows, &t.summary) {
+        ("summary", None) => {
+            diags.push("chart-missing-summary-row", line, "`rows=summary` was asked for and the table has no summary row");
+            t.rows.iter().collect()
         }
-        _ => {}
-    }
-    for y in ys {
-        if let Some(i) = t.columns.iter().position(|c| c == y) {
-            if let Some(row) = t.rows.iter().position(|row| !row[i].text.is_empty() && row[i].num.is_none()) {
-                diags.push("chart-non-numeric-value", line, format!("row {} of `{y}` is not a number", row + 1));
+        ("summary", Some(s)) => vec![s],
+        ("all", None) => {
+            diags.push("chart-summary-row-unavailable", line, "`rows=all` was asked for and the table has no summary row; the data rows are charted alone");
+            t.rows.iter().collect()
+        }
+        ("all", Some(s)) => t.rows.iter().chain(std::iter::once(s)).collect(),
+        _ => t.rows.iter().collect(),
+    };
+    let mut seen = std::collections::HashSet::new();
+    for v in values.iter().filter(|v| seen.insert(v.as_str())) {
+        if let Some(i) = t.columns.iter().position(|c| c == v) {
+            if let Some(row) = charted.iter().position(|row| row.get(i).is_some_and(|c| !c.text.is_empty() && c.num.is_none())) {
+                diags.push("chart-non-numeric-value", line, format!("row {} of `{v}` is not a number", row + 1));
             }
         }
     }

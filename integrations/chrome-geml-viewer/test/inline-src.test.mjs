@@ -88,8 +88,12 @@ await test("inlineSrcTables gives a `view` over a data file a sibling facts tabl
 
 await test("inlineSrcTables keeps the block when fetch returns null", async () => {
   const out = await inlineSrcTables('=== table {#fy format=csv src="d.csv"}\n===\n', (s) => s, async () => null);
-  const t = parse(out).children.find((b) => b.table).table;
-  assert.equal(t.src, "d.csv");            // still external → renderer placeholder
+  assert.match(out, /src="d\.csv"/, "the block keeps its source");
+  // §3.3: the page parses with no resolver, so the file is not read here:
+  // the table has no model, as a remote one has none, and a warning says so.
+  const d = parse(out);
+  assert.equal(d.children.find((b) => b.id === "fy").table, undefined);
+  assert.deepEqual(d.diagnostics.map((x) => x.code), ["unchecked-cross-document-reference"]);
 });
 
 await test("inlined src table feeds a geml-chart (column check happens now)", async () => {

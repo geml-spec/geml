@@ -466,5 +466,56 @@
       "compute-error:error",
       "compute-error:error"
     ]
+  },
+  {
+    "name": "with no document resolver a table's local src= is not read: no model, not an empty one, and a coordinate or a view over it defers",
+    "geml": "=== table {#t src=t.csv format=csv}\n===\n\nSee [[#t[1][\"a\"]]].\n\n=== view {#v src=#t where=\"a > 1\"}\n===\n",
+    "want": "block:table \"See \" ref(\"#t[1][\\\"a\\\"]\") \".\" block:view",
+    "diagnostics": [
+      "unchecked-cross-document-reference:warning"
+    ]
+  },
+  {
+    "name": "a view whose source file or document is not read for want of a resolver has no model either",
+    "geml": "=== view {#a src=v.csv}\n===\n\n=== view {#b src=other.geml#t}\n===\n",
+    "want": "block:view block:view",
+    "diagnostics": [
+      "unchecked-cross-document-reference:warning",
+      "unchecked-cross-document-reference:warning"
+    ]
+  },
+  {
+    "name": "a chart reports every problem in its attributes, each on its own, and checks the data's columns whatever the attributes got wrong",
+    "geml": "=== table {#t format=csv}\nId,N,M\na,1,2\nb,3,4\n===\n\n=== diagram {format=geml-chart data=#t}\n===\n\n=== diagram {format=geml-chart data=#t x=Nope y=N}\n===\n\n=== diagram {format=geml-chart data=#t type=donut x=Id y=N size=N}\n===\n",
+    "want": "table([\"Id\",\"N\",\"M\"] [\"a\",\"1\",\"2\"] [\"b\",\"3\",\"4\"]) block:diagram block:diagram block:diagram",
+    "diagnostics": [
+      "chart-missing-type:error",
+      "chart-missing-channel:error",
+      "chart-missing-channel:error",
+      "chart-missing-type:error",
+      "chart-unknown-column:error",
+      "chart-unknown-type:error"
+    ]
+  },
+  {
+    "name": "a channel the type does not draw is a warning, said only of one of the five types: series on a pie, a pie's further y columns, size on a bar",
+    "geml": "=== table {#t format=csv}\nId,N,M\na,1,2\nb,3,4\n===\n\n=== diagram {format=geml-chart data=#t type=pie x=Id y=N series=Id}\n===\n\n=== diagram {format=geml-chart data=#t type=pie x=Id y=N,M}\n===\n\n=== diagram {format=geml-chart data=#t type=bar x=Id y=N size=Nope}\n===\n",
+    "want": "table([\"Id\",\"N\",\"M\"] [\"a\",\"1\",\"2\"] [\"b\",\"3\",\"4\"]) block:diagram block:diagram block:diagram",
+    "diagnostics": [
+      "chart-unused-channel:warning",
+      "chart-unused-channel:warning",
+      "chart-unused-channel:warning"
+    ]
+  },
+  {
+    "name": "what a type does not draw is no column the data must hold, and each value column is checked on its own",
+    "geml": "=== table {#u format=csv}\nId,N,M,Z\na,x,y,1\n===\n\n=== diagram {format=geml-chart data=#u type=bar x=Id y=N,M size=Nope}\n===\n\n=== diagram {format=geml-chart data=#u type=scatter x=Id y=Z size=N}\n===\n",
+    "want": "table([\"Id\",\"N\",\"M\",\"Z\"] [\"a\",\"x\",\"y\",\"1\"]) block:diagram block:diagram",
+    "diagnostics": [
+      "chart-unused-channel:warning",
+      "chart-non-numeric-value:error",
+      "chart-non-numeric-value:error",
+      "chart-non-numeric-value:error"
+    ]
   }
 ]

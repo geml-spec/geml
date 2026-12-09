@@ -203,11 +203,16 @@ test("unknown diagram format warns, known one is clean (§7)", () => {
   assert.equal(parse("=== diagram {format=mermaid}\ngraph LR\n===").diagnostics.length, 0);
 });
 
-test("table src= marks external data, empty rows/columns, body not read (§6)", () => {
-  const t = table('=== table {#fy format=csv src="data/fy.csv"}\n===');
+test("table src= with no resolver is not read: no model, and a warning that says so (§3.3, §6)", () => {
+  // As a remote source: whether the file holds a table depends on the run, so
+  // the block has no model — not an empty one — and what reads it defers.
+  const d = parse('=== table {#fy format=csv src="data/fy.csv"}\n===\n\nSee [[#fy[1]["a"]]].\n');
+  assert.equal(d.children[0].table, undefined);
+  assert.deepEqual(d.diagnostics.map((x) => x.code), ["unchecked-cross-document-reference"]);
+  // With a resolver it is read, and the model names its source.
+  const t = parse('=== table {#fy format=csv src="data/fy.csv"}\n===', { resolveDoc: () => "a,b\n1,2\n" }).children[0].table;
   assert.equal(t.src, "data/fy.csv");
-  assert.equal(t.rows.length, 0);
-  assert.deepEqual(t.columns, []);
+  assert.deepEqual(t.columns, ["a", "b"]);
 });
 
 test("table with both src and an inline body is an error (§6)", () => {

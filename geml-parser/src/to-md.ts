@@ -9,7 +9,7 @@
 // (and an agent) knows the conversion was not faithful.
 
 import type { Block, Document, ListItem } from "./geml.js";
-import type { Inline } from "./inline.js";
+import { type Inline, schemeOf } from "./inline.js";
 import type { TableModel, TableCell, Align } from "./table.js";
 import { delimitedLines } from "./table.js";
 import type { Value } from "./attrs.js";
@@ -308,8 +308,18 @@ function typedToMd(b: Extract<Block, { kind: "block" }>, ctx: MdCtx): string {
   // `--to md` showed nothing, which is the exact shape of the three losses the
   // export-parity test was written for.
   if ((b.type === "table" || b.type === "view") && b.table) return tableToMd(b.table, ctx);
-  // §3.3: a remote source, or a view over one, has no rows at build time.
-  if (b.type === "table" || b.type === "view") return `*External data ${codeSpan(attr(b, "src") ?? "")} — loaded at render time.*`;
+  // §3.3: a table whose local file this run did not read has no model, as a
+  // remote one has none. Its rows are not here either way, but only a remote
+  // source is the renderer's to fetch: a local one is written as a source
+  // that could not be read — its caption and an empty header, with the note
+  // that says so (and that keeps a `.md` from being handed it, verbs.ts).
+  const src = attr(b, "src") ?? "";
+  if (b.type === "table" && src !== "" && schemeOf(src) === null) {
+    const caption = attr(b, "caption");
+    return tableToMd({ header: true, columns: [], align: [], rows: [], src, ...(caption !== undefined ? { caption } : {}) }, ctx);
+  }
+  // A remote source, or a view over one, is loaded at render time.
+  if (b.type === "table" || b.type === "view") return `*External data ${codeSpan(src)} — loaded at render time.*`;
   if (b.type === "diagram") {
     const fmt = attr(b, "format") ?? "";
     if (fmt === "geml-chart") {

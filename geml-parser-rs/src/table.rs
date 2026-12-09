@@ -194,7 +194,12 @@ pub fn read_data_file(attr: &str, src: &str, host: Option<(&dyn Host, &str)>, li
             None
         }
         None => {
-            let (host, from) = host?;
+            // No resolver: the file is not read, and that is said — as for a
+            // reference into another document (Appendix A).
+            let Some((host, from)) = host else {
+                diags.push("unchecked-cross-document-reference", line, format!("`{attr}={src}` was not read: no document resolver was given"));
+                return None;
+            };
             let text = crate::host::read_from(host, from, src);
             if text.is_none() {
                 diags.push("unresolvable-table-source", line, format!("`{attr}={src}` could not be read"));

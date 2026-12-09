@@ -4,12 +4,12 @@
 profile           = "geml-history/v1"
 history-of        = "GEML-spec.geml"
 geml-version      = "1.0"
-current           = "20261209T100901Z-9fb228fa"
+current           = "20261209T132647Z-3efa9098"
 keyframe-interval = 10
 ===
 
 # Committed-current mirror (always present):
-===== history-keyframe {id="20261209T100901Z-9fb228fa" hash="sha256:9fb228fa49106516fbe24b6a5eb59d7d62eb7b7a8ab4166e53613851fa1bbdb5"}
+===== history-keyframe {id="20261209T132647Z-3efa9098" hash="sha256:3efa9098520c29014e37ca150a2fcab37aa7ec9b8a7b713f1c6da62fe580115f"}
 # GEML — General Expressive Markup Language
 
 *English | [中文](GEML-spec_CN.geml)*
@@ -646,7 +646,19 @@ route names the whole file. A range MUST NOT be empty or start before line 1.
   (§9.4); the block, and anything reading it, defers: at build time the block
   has no model — not an empty one — and a `view`, a chart or a coordinate
   reading it is neither resolved nor checked, and is no error, until the
-  renderer has the data. Any other URL scheme MUST be refused.
+  renderer has the data. A chart's own attributes (§7.1) say nothing about
+  the data and are checked as always; what waits is the check against it.
+  Any other URL scheme MUST be refused.
+- **Not read in this run.** A processor given no document resolver — a
+  renderer in a browser, a library call that supplies none — reads no route
+  that is not remote. Each route it does not read is
+  `unchecked-cross-document-reference`, a warning, as a reference into another
+  document is then; and the block is as one whose source is remote: a `table`,
+  a `view` or a `data` block has no model, and what reads it defers. Whether
+  the file holds what the document says depends on the run, not on the
+  document. A `code` or `data` block that carries a body beside its `src=` is
+  in error (`code-src-and-body`, `data-src-and-body`) and keeps the body: its
+  route is not read at all, so nothing is left unchecked.
 - **A route that cannot be resolved is a warning, not an error.** A `code` block
   names a region of code at a location whether or not that file is reachable, so
   a document describing sources that are absent — a generated code graph
@@ -1257,7 +1269,9 @@ fences and all — is a paragraph.* The example resolves to:
   the renderer, never the parser (§9.4), so at build time the table has no
   model at all — not an empty one, since its columns are not known either — and
   the column names a `view` or a chart reads from it are validated when the
-  data is — by the renderer. Only the `src` text — never the resolved contents —
+  data is — by the renderer. A local file this run does not read, for want of
+  a document resolver, leaves the table in the same state (§3.3). Only the
+  `src` text — never the resolved contents —
   enters the `.gemlhistory` hash. A table MUST NOT carry both `src` and an
   inline body (an error). Inlining stays the default; `src` is an explicit
   choice.
@@ -1502,14 +1516,26 @@ block which publishes the column.
   are drawn; it never adds new attributes.
 - Encoding channels (a closed set): `x` (category), `y` (value; a comma list is
   multiple series), `series` (group by a column), `size` (scatter bubble).
-  Required: `x`, `y`. A channel a type does not use is a warning.
+  Required: `x`, `y`. A channel a type does not use is a warning: `size` on
+  any type but `scatter`, `series` on a `pie` — and a `pie` draws one `y`
+  column, so every further one is ignored with the same warning. What a type
+  does not draw is said only of one of the five types; a missing or unknown
+  `type` is its own error.
+- Each problem in a chart's attributes is its own diagnostic, and they are
+  checked whether or not the data is here: a missing `type` and a missing `x`
+  are two errors. The checks against the data are each its own too, made when
+  the data is here: every column the chart draws (`x`, each `y` column as
+  written, and `series` or `size` where the type draws them), the summary row
+  `rows=` asks for, and the cells of each `y` column and of `size`, over the
+  rows charted, which must be numbers or empty.
 - `rows` — `data` (default, summary row excluded), `all` (data + the summary row
   as one extra point), or `summary` (only the summary row).
 - Column names, the `data` id, and `rows` are validated against the table:
   a typo'd column or a dangling id is a build error. A local data file is read
   at build time, as a table's `src=` is (§6), so its columns are checked then
   too; only when the data is remote — an `http(s)` URL fetched at render time
-  per §9.4 — is column validation deferred to the renderer.
+  per §9.4 — or not read in this run (§3.3) is column validation deferred to
+  the renderer.
 - Charts that need more (annotations, reference lines, heatmaps, …) use a hosted
   DSL instead: `=== diagram {format=vega-lite data=#fy25}` with the spec in the
   body. The body is raw and NOT column-checked.
@@ -2229,6 +2255,130 @@ for a block or a section, the three granularities are a scalar, a phrase, and
 a block.
 
 =====
+
+=== history-revision {id="20261209T132647Z-3efa9098" parent="20261209T100901Z-9fb228fa" summary="unread sources defer with a warning; chart attributes are checked whatever the data" hash="sha256:3efa9098520c29014e37ca150a2fcab37aa7ec9b8a7b713f1c6da62fe580115f" newline="lf"}
+delete @8b8a46d1
+delete @55a35e63
+delete @a1c93f90
+insert <- blob:b262 after @75a28a48
+insert <- blob:b263 after #table-5
+insert <- blob:b264 after @e0e7e6e4
+===
+
+=== history-blob {#b262 lang=geml}
+- **Resolution.** A route resolves relative to the document. When a resolution
+  root is configured (`--root`) and nothing exists at that path, the route
+  resolves relative to the root — how a generated code graph writes routes from
+  documents nested below the sources they describe. The same two steps resolve
+  every relative path a document names: a reference to another document, an
+  `embed`'s or a `view`'s source, a `data` route, and the data file of a table,
+  a view or a chart. Both resolutions stay inside the confinement boundary of
+  §9.4.
+- **Remote.** An `http(s)` route is fetched by the **renderer**, not the parser
+  (§9.4); the block, and anything reading it, defers: at build time the block
+  has no model — not an empty one — and a `view`, a chart or a coordinate
+  reading it is neither resolved nor checked, and is no error, until the
+  renderer has the data. Any other URL scheme MUST be refused.
+- **A route that cannot be resolved is a warning, not an error.** A `code` block
+  names a region of code at a location whether or not that file is reachable, so
+  a document describing sources that are absent — a generated code graph
+  published on its own, or describing another checkout — stays valid and is
+  merely unchecked. A `data` route is the opposite case: its value is what the
+  document promised, so failing to load it is an error (§3.2). A disallowed URL
+  scheme is an authoring mistake either way, and MUST be refused.
+- **A stale range is an error.** If the file no longer has the named lines, a
+  processor MUST report `bad-source-range`. This is the point of checking a
+  route: a reference that has drifted fails the build instead of rendering an
+  empty region.
+- **A body alongside `src=` is an error.** A `code` block MUST NOT carry both
+  `src=` and an inline body; exactly one is permitted
+  (`code-src-and-body` error, Appendix A).
+- **No extension gate.** Code is written in any language, so a route to code is
+  not restricted by suffix; the safety boundary is confinement (§9.4) alone. A
+  `data` route's extension still names a *format* (§3.2) — a built-in one, or
+  one an engine supplied for the run claims — and a file nothing claims is never
+  opened: the extension names a format, it does not bound the filesystem.
+
+===
+
+=== history-blob {#b263 lang=geml}
+- **Header** — a data body's first row is its header unless `header=false`
+  (or `header=0`) says otherwise. `header` is a boolean (§4): `true`/`1` is the
+  default and need not be written, and any other value reads as the default. A
+  headerless body carries spreadsheet letter column names (`A`…`Z`, `AA`…;
+  §5.2) and is as wide as its widest row. A visual body's header is the row
+  just above its first separator row — the row of `---` cells, which also sets
+  each column's alignment — and every row below the separator is a body row; a
+  visual body with no separator row, or one that opens with it, has no header.
+- **Delimiter** — a data body splits on its format's natural delimiter: `,` for
+  `format=csv`, a tab for `format=tsv`. `delim=` overrides it with any single
+  character, so a European `;`-separated CSV or a `|`-delimited export is
+  readable as it stands. The value MUST be exactly one character; anything else is
+  a `bad-table-delimiter` error, and the natural delimiter is used so the rest of
+  the table still reads. Attribute values carry no escape syntax (§4), so a tab
+  delimiter is spelled `format=tsv`, never `delim="\t"`. A data body splits on the
+  delimiter and on nothing else: with `delim="|"` the outer pipes of `| a | b |`
+  are cells of their own — stripping them is the visual form's rule (a), not this
+  one. `delim` refines the data form, it does not select it: on a table with no
+  data `format` it is ignored, with an `ignored-table-delimiter` warning.
+- **Cell text** — a cell's text is what lies between its delimiters, with leading
+  and trailing whitespace — the Unicode `White_Space` property, as in §4 —
+  removed. A cell whose text is written as §4 writes a number holds that
+  number, and a number is finite: text that spells one past binary64's range
+  (`1e3080`) is text, and sorts, sums and compares as text.
+- **Row width** — a table has as many columns as its header row has cells, or,
+  with no header, as its widest row has. A body row with more cells is cut to
+  that width and one with fewer is padded with empty cells; either is a
+  `ragged-table-row` warning naming the row, so a cell the model drops is
+  never dropped silently.
+- **Size** — a table or view holds at most `table-cells` cells (§9.2): its
+  columns times its body rows, padded cells included. One that would hold more
+  is a `table-too-large` error and keeps no rows — a header of a few thousand
+  columns over a few thousand one-cell rows is a few kilobytes of input.
+- **Data from elsewhere** — instead of an inline body, a table MAY name where its
+  data comes from. For a `table` block that is the `src=` attribute (a `diagram`
+  spells the same idea `data=`; see Appendix B.3), and it names a **data file**:
+  a path relative to the document, or an `http(s)` URL, read under the block's
+  `format=csv`/`tsv` — the file's suffix does not matter. A `src=` that names a **block** — `#id`,
+  or `doc.geml#id` — is an **error** naming `view` (§6.1): a block's output is
+  something another block derived, and a table holding facts someone else
+  derived would be neither. A **local** file is read at **build time**: a
+  processor MUST resolve it, read it, and parse its lines exactly as it would
+  parse them written in the body — under the block's own `format=`, `header=`
+  and `delim=` — so its rows are the table's model, and a column name a `view`
+  or a `geml-chart` reads from it is checked then, like any other. A file that
+  cannot be resolved, and a URL in any scheme other than `http(s)`, are each
+  `unresolvable-table-source` (Appendix A), and leave the table empty — no
+  columns and no rows. A **remote** `http(s)` file is the exception: it is fetched by
+  the renderer, never the parser (§9.4), so at build time the table has no
+  model at all — not an empty one, since its columns are not known either — and
+  the column names a `view` or a chart reads from it are validated when the
+  data is — by the renderer. Only the `src` text — never the resolved contents —
+  enters the `.gemlhistory` hash. A table MUST NOT carry both `src` and an
+  inline body (an error). Inlining stays the default; `src` is an explicit
+  choice.
+
+===
+
+=== history-blob {#b264 lang=geml}
+- `type` — `bar | line | area | pie | scatter`. It only changes how the channels
+  are drawn; it never adds new attributes.
+- Encoding channels (a closed set): `x` (category), `y` (value; a comma list is
+  multiple series), `series` (group by a column), `size` (scatter bubble).
+  Required: `x`, `y`. A channel a type does not use is a warning.
+- `rows` — `data` (default, summary row excluded), `all` (data + the summary row
+  as one extra point), or `summary` (only the summary row).
+- Column names, the `data` id, and `rows` are validated against the table:
+  a typo'd column or a dangling id is a build error. A local data file is read
+  at build time, as a table's `src=` is (§6), so its columns are checked then
+  too; only when the data is remote — an `http(s)` URL fetched at render time
+  per §9.4 — is column validation deferred to the renderer.
+- Charts that need more (annotations, reference lines, heatmaps, …) use a hosted
+  DSL instead: `=== diagram {format=vega-lite data=#fy25}` with the spec in the
+  body. The body is raw and NOT column-checked.
+
+
+===
 
 === history-revision {id="20261209T100901Z-9fb228fa" parent="20261209T093507Z-ea752287" summary="four readings settled on 12-09: a value is text, a line end is where a hard break is, a footnote whatever its id, the fold with nothing" hash="sha256:9fb228fa49106516fbe24b6a5eb59d7d62eb7b7a8ab4166e53613851fa1bbdb5" newline="lf"}
 delete @f0c73d7a

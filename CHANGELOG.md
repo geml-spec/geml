@@ -123,6 +123,30 @@ and is released under `viewer-v*` tags.
   `json`. It defers now, as one into a remote source does, and as
   `geml-parser-rs` already did.
 
+- **A source this run does not read, and a chart's own attributes, read the
+  same in both implementations (spec §3.3, §6, §7.1).** With no document
+  resolver — the browser viewer, a `parse()` without `resolveDoc` — a local
+  `src=` of a `code`, `data` or `table` block, a `view`'s source file and a
+  chart's `data=` file are not read, and each is
+  `unchecked-cross-document-reference`, a warning, as a reference into
+  another document already was; Rust said nothing. The block is then as one
+  whose source is remote: a `table` or `view` has no model rather than an
+  empty one (TypeScript built an empty one), so a coordinate or a view over
+  it defers instead of failing with `unresolved-reference` or a
+  `view-where-error`. A `code` block with a body beside its `src=` is
+  `code-src-and-body` whatever the file holds, and its route is not read
+  (TypeScript read it, and reported the error only when the file was
+  there). A chart's attributes are checked whether or not its data is here,
+  each problem on its own — a missing `type` and a missing `x` are two
+  errors (TypeScript stopped at the first, and checked nothing over a
+  remote or unread source). A channel the type does not draw is a warning
+  only for one of the five types: `series` on a `pie`, and a `pie`'s
+  further `y` columns, now in Rust as well; `size` beside an unknown type no
+  longer warns there. The checks against the data are each made on its own
+  too: every column drawn, the summary row, and each value column — `size`
+  included — over the rows charted. A chart `data=` file in a scheme other
+  than `http(s)` is refused with no resolver too.
+
 - **A coordinate writes a table cell on the delimiter the body is read on.**
   `set` and a row printed by `get` decided the delimiter themselves, and
   disagreed with the reader in three cases: `format=tsv` with a `delim=`

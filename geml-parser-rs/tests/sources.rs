@@ -42,8 +42,19 @@ fn a_code_route_is_read_and_its_range_checked() {
             "bad-source-range: `#L0` is not `#L<start>[-<end>]` naming a non-empty range",
         ]
     );
-    // Without a host a route is not read; its fragment is still checked.
-    assert_eq!(codes(&geml::parse(bad)), vec!["code-src-and-body:error", "bad-code-source:error", "bad-source-range:error"]);
+    // Without a host a route is not read, and that is said (§3.3); one beside
+    // a body is not read either way, and a refused scheme or a malformed
+    // fragment is still the document's error.
+    assert_eq!(
+        codes(&geml::parse(bad)),
+        vec![
+            "unchecked-cross-document-reference:warning",
+            "unchecked-cross-document-reference:warning",
+            "code-src-and-body:error",
+            "bad-code-source:error",
+            "bad-source-range:error"
+        ]
+    );
 }
 
 #[test]
@@ -100,8 +111,17 @@ fn a_table_or_view_data_file_must_exist() {
             "unresolvable-table-source: `src=ftp://x/rows.csv` names a URL scheme a table source may not use",
         ]
     );
-    // A refused scheme needs no host; existence does.
-    assert_eq!(codes(&geml::parse(bad)), vec!["unresolvable-table-source:error", "unresolvable-table-source:error"]);
+    // A refused scheme needs no host; existence does, and with none the file
+    // is not read and that is said (§3.3).
+    assert_eq!(
+        codes(&geml::parse(bad)),
+        vec![
+            "unchecked-cross-document-reference:warning",
+            "unresolvable-table-source:error",
+            "unchecked-cross-document-reference:warning",
+            "unresolvable-table-source:error"
+        ]
+    );
 }
 
 #[test]
@@ -147,7 +167,7 @@ fn a_chart_data_file_is_a_table_or_a_record_source() {
     // A record source's rows answer `rows=` as a table's do.
     let all = "=== diagram {format=geml-chart data=recs.json type=bar x=x y=y rows=summary}\n===\n";
     assert_eq!(codes(&read(&h, "doc.geml", all)), vec!["chart-missing-summary-row:error"]);
-    assert!(codes(&geml::parse(&chart("rows.csv", "y"))).is_empty());
+    assert_eq!(codes(&geml::parse(&chart("rows.csv", "y"))), vec!["unchecked-cross-document-reference:warning"]);
 }
 
 fn cycles(h: &MapHost, name: &str, src: &str) -> Vec<String> {

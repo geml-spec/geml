@@ -634,7 +634,19 @@ route names the whole file. A range MUST NOT be empty or start before line 1.
   (§9.4); the block, and anything reading it, defers: at build time the block
   has no model — not an empty one — and a `view`, a chart or a coordinate
   reading it is neither resolved nor checked, and is no error, until the
-  renderer has the data. Any other URL scheme MUST be refused.
+  renderer has the data. A chart's own attributes (§7.1) say nothing about
+  the data and are checked as always; what waits is the check against it.
+  Any other URL scheme MUST be refused.
+- **Not read in this run.** A processor given no document resolver — a
+  renderer in a browser, a library call that supplies none — reads no route
+  that is not remote. Each route it does not read is
+  `unchecked-cross-document-reference`, a warning, as a reference into another
+  document is then; and the block is as one whose source is remote: a `table`,
+  a `view` or a `data` block has no model, and what reads it defers. Whether
+  the file holds what the document says depends on the run, not on the
+  document. A `code` or `data` block that carries a body beside its `src=` is
+  in error (`code-src-and-body`, `data-src-and-body`) and keeps the body: its
+  route is not read at all, so nothing is left unchecked.
 - **A route that cannot be resolved is a warning, not an error.** A `code` block
   names a region of code at a location whether or not that file is reachable, so
   a document describing sources that are absent — a generated code graph
@@ -1238,7 +1250,8 @@ fences and all — is a paragraph.* The example resolves to:
   the renderer, never the parser (§9.4), so at build time the table has no
   model at all — not an empty one, since its columns are not known either — and
   the column names a `view` or a chart reads from it are validated when the
-  data is — by the renderer. Only the `src` text — never the resolved contents —
+  data is — by the renderer. A local file this run does not read, for want of
+  a document resolver, leaves the table in the same state (§3.3). Only the `src` text — never the resolved contents —
   enters the `.gemlhistory` hash. A table MUST NOT carry both `src` and an
   inline body (an error). Inlining stays the default; `src` is an explicit
   choice.
@@ -1482,14 +1495,26 @@ block which publishes the column.
   are drawn; it never adds new attributes.
 - Encoding channels (a closed set): `x` (category), `y` (value; a comma list is
   multiple series), `series` (group by a column), `size` (scatter bubble).
-  Required: `x`, `y`. A channel a type does not use is a warning.
+  Required: `x`, `y`. A channel a type does not use is a warning: `size` on
+  any type but `scatter`, `series` on a `pie` — and a `pie` draws one `y`
+  column, so every further one is ignored with the same warning. What a type
+  does not draw is said only of one of the five types; a missing or unknown
+  `type` is its own error.
+- Each problem in a chart's attributes is its own diagnostic, and they are
+  checked whether or not the data is here: a missing `type` and a missing `x`
+  are two errors. The checks against the data are each its own too, made when
+  the data is here: every column the chart draws (`x`, each `y` column as
+  written, and `series` or `size` where the type draws them), the summary row
+  `rows=` asks for, and the cells of each `y` column and of `size`, over the
+  rows charted, which must be numbers or empty.
 - `rows` — `data` (default, summary row excluded), `all` (data + the summary row
   as one extra point), or `summary` (only the summary row).
 - Column names, the `data` id, and `rows` are validated against the table:
   a typo'd column or a dangling id is a build error. A local data file is read
   at build time, as a table's `src=` is (§6), so its columns are checked then
   too; only when the data is remote — an `http(s)` URL fetched at render time
-  per §9.4 — is column validation deferred to the renderer.
+  per §9.4 — or not read in this run (§3.3) is column validation deferred to
+  the renderer.
 - Charts that need more (annotations, reference lines, heatmaps, …) use a hosted
   DSL instead: `=== diagram {format=vega-lite data=#fy25}` with the spec in the
   body. The body is raw and NOT column-checked.

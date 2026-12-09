@@ -294,7 +294,8 @@ test("table: csv header=0, tsv tabs, unknown format, ragged row", () => {
 });
 
 test("table: src table respects an explicit header attribute", () => {
-  const t = parse("=== table {src=x.csv header=0}\n===\n").children[0].table;
+  const t = parse("=== table {src=x.csv header=0}\n===\n", { resolveDoc: () => "a,b\n1,2\n" }).children[0].table;
+  assert.equal(t.rows.length, 2, "with header=0 the file's first line is a row");
   assert.equal(t.header, false);
   assert.equal(t.src, "x.csv");
 });

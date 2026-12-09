@@ -349,5 +349,7 @@
     "main": "d.geml",
     "want": "block:view",
     "diagnostics": []
-  }
+  },
+  {"name":"with a resolver, a code block with a body beside its src= is in error and its route is not read: a missing file or a stale range says nothing more","files":{"d.geml":"=== code {src=a.py#L9}\nbody\n===\n\n=== code {src=gone.py}\nbody\n===\n\n=== code {src=a.py#L1-2}\n===\n","a.py":"x = 1\ny = 2\n"},"main":"d.geml","want":"block:code block:code block:code","diagnostics":["code-src-and-body:error","code-src-and-body:error"]},
+  {"name":"with a resolver, a table reads its src= beside a body as well, and the chart over it checks the file's columns","files":{"d.geml":"=== table {#t src=t.csv format=csv}\n| A |\n|---|\n| 9 |\n===\n\n=== diagram {format=geml-chart data=#t type=bar x=a y=b,Nope}\n===\n","t.csv":"a,b\nx,1\n"},"main":"d.geml","want":"table([\"a\",\"b\"] [\"x\",\"1\"]) block:diagram","diagnostics":["table-src-and-body:error","chart-unknown-column:error"]}
 ]

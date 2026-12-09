@@ -78,7 +78,7 @@ test("buildChart: rows=summary without a summary row is an error", () => {
 
 test("buildChart: pie with multiple y warns and uses the first", () => {
   const r = buildChart({ data: "#fy", type: "pie", x: "Segment", y: "Q1,Q2" }, FY);
-  assert.ok(warns(r.diagnostics).some((w) => /pie uses a single/.test(w.message)));
+  assert.ok(warns(r.diagnostics).some((w) => /pie draws a single/.test(w.message)));
   assert.deepEqual(r.model.y, ["Q1"]);
 });
 

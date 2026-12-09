@@ -399,7 +399,7 @@ test("order / select / limit / summary：其余诊断，以及文本键排序的
 });
 
 test("table：外部 src 的表带 caption；空的坐标尾巴不是路径", () => {
-  const d = parse('=== table {#c src="missing.csv" caption="Sales"}\n===\n');
+  const d = parse('=== table {#c src="sales.csv" caption="Sales"}\n===\n', { resolveDoc: () => "a\n1\n" });
   assert.equal(byId(d, "c").table.caption, "Sales");
   assert.equal(parseCoordPath(""), null);
 });
