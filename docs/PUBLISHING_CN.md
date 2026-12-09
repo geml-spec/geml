@@ -42,7 +42,7 @@ flowchart TD
 
 | 东西 | 用于 | 一次性设置 |
 | --- | --- | --- |
-| 仓库 secret `NPM_TOKEN` | 从 CI 发布 @geml/geml 与 @geml/dsh-plugin | npmjs.com -> Access Tokens -> Generate -> **Automation**；需要 @geml scope 的发布权限。仓库里不存别的东西。 |
+| npm 受信任发布者（trusted publisher） | 从 CI 发布 @geml/geml | npmjs.com -> @geml/geml -> Settings -> Trusted Publisher -> GitHub Actions：organization `geml-spec`、repository `geml`、workflow `publish-npm.yml`。不存任何 token：其余的就是 workflow 里的 `id-token: write`。改了 workflow 文件名，链接就断了，要在这里改成新名字。@geml/dsh-plugin 是手动发布的，用不到这些。 |
 | 仓库 secret `REDDIT_CLIENT_ID`、`REDDIT_CLIENT_SECRET`、`REDDIT_REFRESH_TOKEN` | *Publish to npm* 那次运行里的 `announce` job：以维护者的账号把 CHANGELOG 条目发到 r/geml | 先有 Reddit API 权限（2025 年 11 月起新 app 要经 Reddit 按 Responsible Builder Policy 审批），再在 reddit.com/prefs/apps 建一个 **web app**，redirect URI 填 `http://localhost:65010/reddit_callback` —— 这是本机地址，只在下面那个脚本运行期间有人应答，单独打开它是打不开的。存好它的 id 和 secret，然后在自己机器上生成 token —— 只有 `submit` 权限，直接管道进 secret：`REDDIT_CLIENT_ID=… REDDIT_CLIENT_SECRET=… node .github/scripts/reddit-refresh-token.mjs \| gh secret set REDDIT_REFRESH_TOKEN`。不存密码。 |
 | GitHub OIDC | MCP registry | 无 —— workflow 里的 `id-token: write` 就是全部，不需要任何 secret |
 | `contents: write` | 把 viewer 的 zip 挂到它的 release 上 | 无 —— 默认的 GITHUB\_TOKEN |
@@ -82,15 +82,18 @@ flowchart TD
 - **注意。** npm 对重复版本回 403，所以同一版本跑第二次会**大声失败**而不是覆盖，
   MCP registry 给的是同样的保护。npm 的 workflow 用 `npm ci` 安装，所以锁文件里的
   版本字段要和 package.json 在同一个发布提交里一起升。`npm test` 作为发布前的门先跑，
-  所以红着的测试发不出去。token 碰不到任何安装：一个 job 安装、测试、打包，另一个
-  job 只发布那个 tarball，别的什么都不跑；VS Code 的 workflow 也是这样拆的。
+  所以红着的测试发不出去。发布凭据碰不到任何安装：一个 job 安装、测试、打包，另一个
+  job 只发布那个 tarball，别的什么都不跑；VS Code 的 workflow 也是这样拆的。这个凭据是
+  npm 的受信任发布用本次运行的 GitHub OIDC token 换来的，所以没有要保管、要续期的 npm
+  token；发布 job 用 Node 24，因为受信任发布要求 npm 11.5.1 或更新，runner 上的 npm
+  更旧时它会带着这句话停下。
 - **发后确认。** `npm view @geml/geml version` · npm 页面上的 provenance 徽章
   （workflow 带 `--provenance` 发布）· `npx -y @geml/geml@<版本> --version --json`
   会同时打印解析器版本与规范版本。
 - **发公告。** 发布之后，同一次运行的 `announce` job 把这个版本的 `CHANGELOG.md`
   条目发到 r/geml（`.github/scripts/reddit-announce.mjs`）；Run workflow 时取消勾选
   *announce* 就跳过。它在自己的 runner 上跑、什么都不装，所以 Reddit token 碰不到
-  npm token，也碰不到任何安装。它失败时版本已经发出去、只是没公告：修好原因，先去
+  npm 的发布凭据，也碰不到任何安装。它失败时版本已经发出去、只是没公告：修好原因，先去
   r/geml 确认没有发出帖子，再 *Re-run failed jobs*。预览帖子：
   `DRY_RUN=1 node .github/scripts/reddit-announce.mjs`。
 

@@ -318,6 +318,16 @@ and is released under `viewer-v*` tags.
   package's own, a regular file, published with `--ignore-scripts`; and the
   two extension stores are published from an empty directory.
 
+- **npm publishing needs no token.** *Publish to npm* authenticates with
+  npm's trusted publishing: @geml/geml names this repository and
+  `publish-npm.yml` as its publisher, and the publish job trades the run's
+  GitHub OIDC token for a short-lived credential. The repository secret
+  `NPM_TOKEN` is no longer read — the token it held had expired, and the
+  first 1.14.0 run was refused with a 404. The publish job runs on Node 24,
+  whose npm (11.5.1 or later) is the first that can, and stops with a plain
+  message when the runner's npm is older, where npm itself would only have
+  said 404.
+
 ## [1.13.1] — 2026-11-10
 
 - **`data` blocks read formats the invoker hands a run, and a coordinate
