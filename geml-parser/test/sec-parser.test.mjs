@@ -990,6 +990,8 @@ test("R4-1: ordinary emphasis, strong and strike still pair (the bound is not a 
 // Driven in a CHILD process so a regression FAILS on the timeout instead of
 // hanging this suite for ever.
 const R4_2_CASES = ["~~~a~~~", "~~~~a~~~", "~~~x~~~y~~~", "~~~a~~b~~~", "~~~~~a~~~~~", "~~~", "a~~~b~~~c"];
+// A file URL, which is what a child's `import` takes on every platform: a bare
+// absolute path is no ESM specifier on Windows, where `D:` reads as a scheme.
 const R4_2_DIST = new URL("../dist/geml.js", import.meta.url).href;
 
 test("R4-2: a `~` run of 3+ neither hangs nor throws, and its leftover stays literal", () => {
@@ -2613,7 +2615,7 @@ test("round 7: a `%%` line holding U+2028 is consumed like any other", () => {
   // U+2028 while the paragraph rule still refused the line for its `%%`:
   // nothing consumed it, and the scan stood there until memory ran out. Run in
   // a child with a small heap: the failure was a dead process, not an error.
-  const probe = `import { parse } from ${JSON.stringify(join(process.cwd(), "dist/geml.js"))};` + String.raw`
+  const probe = `import { parse } from ${JSON.stringify(R4_2_DIST)};` + String.raw`
     for (const s of ["%%\u2028", "%%\u2029x\n", "a\n%%\u2028\nb\n", "  %% n\u2028m\n", "=== note\n%%\u2028\n===\n", "- x\n  %%\u2028\n"]) parse(s);
     console.log(JSON.stringify(parse("a\n%%\u2028\nb\n").children.map((b) => b.kind)));`;
   const r = spawnSync(process.execPath, ["--max-old-space-size=128", "--input-type=module", "-e", probe], { encoding: "utf8", timeout: 60000 });
@@ -2653,7 +2655,7 @@ test("round 7: empty cells are one cell, so a padded relation costs its rows and
   assert.equal(computed.rows[0][2], computed.rows[1][2]);
   assert.notEqual(computed.rows[0][1], computed.rows[1][1]);
   // Ten such blocks in a child with a small heap: they did not fit in 1.5 GB.
-  const probe = `import { parse } from ${JSON.stringify(join(process.cwd(), "dist/geml.js"))};
+  const probe = `import { parse } from ${JSON.stringify(R4_2_DIST)};
     const records = "[" + Array.from({ length: 1000 }, (_, i) => '{"k' + i + '":1}').join(",") + "]";
     const src = Array.from({ length: 10 }, (_, b) => "=== data {#d" + b + " format=json}\\n" + records + "\\n===\\n\\n=== view {src=#d" + b + "}\\n===\\n").join("\\n");
     console.log(parse(src).children.filter((b) => b.table && b.table.rows.length === 1000).length);`;
