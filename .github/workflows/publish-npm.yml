@@ -21,11 +21,6 @@ name: Publish to npm
 # packed, and a tarball's lifecycle scripts do not run on publish.
 on:
   workflow_dispatch:
-    inputs:
-      announce:
-        description: "Post the CHANGELOG entry to r/geml after publishing"
-        type: boolean
-        default: true
 
 jobs:
   build:
@@ -118,38 +113,3 @@ jobs:
           fi
           npm publish "./$TARBALL" --ignore-scripts --provenance --access public
 
-  # After npm has the release, post its CHANGELOG.md entry to r/geml as the
-  # maintainer's account (.github/scripts/reddit-announce.mjs). Its own job, so
-  # the Reddit credentials never share a runner with the npm publish credential
-  # or an install; it installs nothing and runs only that script. If it fails, the
-  # release is already out: fix the cause and "Re-run failed jobs" — check
-  # r/geml first that the post is not already there.
-  #
-  # One-time setup (docs/PUBLISHING.geml, "Reddit announcement"): repo secrets
-  # REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET and REDDIT_REFRESH_TOKEN (scope
-  # `submit` only, made with .github/scripts/reddit-refresh-token.mjs).
-  announce:
-    name: Announce on r/geml
-    needs: publish
-    if: ${{ inputs.announce }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
-
-      - name: Post the changelog entry to Reddit
-        env:
-          REDDIT_CLIENT_ID: ${{ secrets.REDDIT_CLIENT_ID }}
-          REDDIT_CLIENT_SECRET: ${{ secrets.REDDIT_CLIENT_SECRET }}
-          REDDIT_REFRESH_TOKEN: ${{ secrets.REDDIT_REFRESH_TOKEN }}
-          REDDIT_SUBREDDIT: geml
-        run: node .github/scripts/reddit-announce.mjs

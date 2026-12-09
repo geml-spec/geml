@@ -43,7 +43,7 @@ has to remember.
 | What | Needed for | One-time setup |
 | --- | --- | --- |
 | npm trusted publisher | publishing @geml/geml from CI | npmjs.com -> @geml/geml -> Settings -> Trusted Publisher -> GitHub Actions: organization `geml-spec`, repository `geml`, workflow `publish-npm.yml`. No token is stored: the workflow's `id-token: write` is the rest of it. Renaming the workflow file breaks the link until this names the new one. @geml/dsh-plugin is published by hand and needs none of this. |
-| Repo secrets `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_REFRESH_TOKEN` | the *Publish to npm* run's `announce` job, which posts the CHANGELOG entry to r/geml as the maintainer's account | Reddit API access (since November 2025 a new app needs Reddit's approval under its Responsible Builder Policy), then a **web app** at reddit.com/prefs/apps with redirect URI `http://localhost:65010/reddit_callback` — a local address that answers only while the script below runs; opened on its own it does not load. Store its id and secret, then make the token on your own machine — scope `submit` only, piped straight into the secret: `REDDIT_CLIENT_ID=… REDDIT_CLIENT_SECRET=… node .github/scripts/reddit-refresh-token.mjs \| gh secret set REDDIT_REFRESH_TOKEN`. No password is stored. |
+| Repo secrets `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_REFRESH_TOKEN` | announcing a parser release on r/geml as the maintainer's account | NOT SET UP — *Publish to npm* has no announce job until these exist; `.github/scripts/reddit-announce.mjs` posts the version's CHANGELOG entry (`DRY_RUN=1` previews it), from a job of its own after *publish* that installs nothing. Reddit API access (since November 2025 a new app needs Reddit's approval under its Responsible Builder Policy), then a **web app** at reddit.com/prefs/apps with redirect URI `http://localhost:65010/reddit_callback` — a local address that answers only while the script below runs; opened on its own it does not load. Store its id and secret, then make the token on your own machine — scope `submit` only, piped straight into the secret: `REDDIT_CLIENT_ID=… REDDIT_CLIENT_SECRET=… node .github/scripts/reddit-refresh-token.mjs \| gh secret set REDDIT_REFRESH_TOKEN`. No password is stored. |
 | GitHub OIDC | the MCP registry | none — `id-token: write` in the workflow is the whole of it; no secret |
 | `contents: write` | attaching the viewer zip to its release | none — the default GITHUB_TOKEN |
 | Chrome Web Store developer account | putting the viewer in front of users | DONE (`opmhfphgoidpnipphfgkhhjhmnmaenie`). The workflow only attaches a zip to a GitHub release; the store upload stays manual. |
@@ -97,13 +97,6 @@ path reads the tree, not your working copy.
 - **Confirm.** `npm view @geml/geml version` · the provenance badge on the npm
   page (the workflow publishes with `--provenance`) ·
   `npx -y @geml/geml@<version> --version --json` prints both parser and spec.
-- **Announces.** After the publish, the run's `announce` job posts the
-  version's `CHANGELOG.md` entry to r/geml (`.github/scripts/reddit-announce.mjs`);
-  untick *announce* on Run workflow to skip it. It runs on its own runner and
-  installs nothing, so the Reddit token never meets the npm publish credential
-  or an install. A failure there leaves the release out and unannounced: fix the
-  cause, check r/geml that nothing was posted, then *Re-run failed jobs*.
-  Preview the post with `DRY_RUN=1 node .github/scripts/reddit-announce.mjs`.
 
 ## `geml-viewer` — the Chrome extension {#a-viewer}
 

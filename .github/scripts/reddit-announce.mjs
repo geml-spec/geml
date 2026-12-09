@@ -2,8 +2,9 @@
 // Announce a parser release on Reddit: posts the version's CHANGELOG.md entry
 // as a self-post to r/geml, under the account the refresh token belongs to.
 //
-// Run by the `announce` job of .github/workflows/publish-npm.yml after the npm
-// publish succeeds. Reads the version from geml-parser/package.json and its
+// No workflow runs it: the Reddit secrets are not set up, and publish-npm has
+// no announce job until they are (docs/PUBLISHING.geml, the prerequisites).
+// Reads the version from geml-parser/package.json and its
 // `## [x.y.z] — date` section from CHANGELOG.md.
 //
 // Environment:
