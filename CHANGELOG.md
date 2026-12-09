@@ -281,7 +281,10 @@ and is released under `viewer-v*` tags.
   run: TypeScript stripped the whole string of controls and spaces before
   matching, on every call, and a `[[` that fails to be a reference asks with
   everything up to its `]]` — 27,000 nested `[[a:` (158 KB) took 1.4 s and
-  316 KB took 5.6 s, where they now take 9 ms.
+  316 KB took 5.6 s, where they now take 9 ms. Inline text that holds no
+  markup character is one text node without a scan, and text with no `[`
+  builds no bracket maps: a csv table of a million plain cells reads three
+  times as fast as before the round (2.4 s to 0.75 s for five of them).
 
 - **Empty cells are one cell.** A row is padded to the column count, and a
   record that lacks a key has an empty cell there, so a thousand records of

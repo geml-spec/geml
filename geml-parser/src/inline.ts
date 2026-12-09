@@ -265,7 +265,13 @@ interface Pairs {
 // concatenated), and reading them as one-character strings made every read a
 // polymorphic load: three passes of that doubled the parse of a long document.
 const isEscapable = (c: number): boolean => (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126);
+// Every map of a text that holds no `[`: nothing in it is a link, an image, a
+// reference or a footnote, so nothing is ever looked up. Most inline text is
+// like this — a table of a million plain cells is a million of them — and
+// building six arrays for each was most of what reading such a table cost.
+const NO_PAIRS = new Int32Array(0);
 function pairsOf(s: string): Pairs {
+  if (!s.includes("[")) return { br: NO_PAIRS, lb: NO_PAIRS, pa: NO_PAIRS, wk: NO_PAIRS, nb: NO_PAIRS, off: 0 };
   const n = s.length;
   const br = new Int32Array(n).fill(-1);
   const lb = new Int32Array(n).fill(-1);
@@ -943,6 +949,7 @@ function emphasize(parts: (string | AtomPart)[], level: number, tooDeep: () => v
 //
 // `lineEnd` says the text ends where a line of prose ends — a paragraph's or a
 // list item's — so a `\` closing it is a hard break (§5.1).
+const MARKUP = /[\\`$[*~\u0000]/;
 export function parseInline(s: string, line: number, sink: RefSink, depth = 0, pairs?: Pairs, lineEnd = false): Inline[] {
   const tooDeep = (): void => {
     const diags = (sink as unknown as { diags?: Diagnostic[] }).diags;
@@ -957,6 +964,10 @@ export function parseInline(s: string, line: number, sink: RefSink, depth = 0, p
     tooDeep();
     return emphasize([s], 0, tooDeep);
   }
+  // Text with none of the characters an atom or a delimiter run starts with
+  // is one text node: the scan below would find nothing in it. Most inline
+  // text is this — every plain cell of a table — and is settled here.
+  if (pairs === undefined && !MARKUP.test(s)) return s === "" ? [] : [{ type: "text", value: s }];
   let p = pairs;
   if (p === undefined) {
     p = pairsOf(s);
