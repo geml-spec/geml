@@ -138,5 +138,12 @@
     "geml": "=== table {#t}\n| A | B |\n|---|---|\n|　a　| ﻿b |\n===\n",
     "want": "table([\"A\",\"B\"] [\"a\",\"﻿b\"])",
     "diagnostics": []
-  }
+  },
+  {
+    "name": "a coordinate reads a csv data block as a value tree: records from 0, keys by header name (§3.2, §5.2)",
+    "geml": "=== data {#d format=csv}\nSegment, 2024\nCloud, 5\nEdge, 7\n===\n\n[[#d[1][\"Segment\"]]] made [[#d[1][\"2024\"]]]; a row is no leaf: [[#d[0]]].\n",
+    "want": "data([{\"2024\":\"5\",\"Segment\":\"Cloud\"},{\"2024\":\"7\",\"Segment\":\"Edge\"}]) ref(\"#d[1][\\\"Segment\\\"]\" -> \"Edge\") \" made \" ref(\"#d[1][\\\"2024\\\"]\" -> \"7\") \"; a row is no leaf: \" ref(\"#d[0]\") \".\"",
+    "diagnostics": []
+  },
+  {"name":"a coordinate's quoted string runs to its closing quote: a `]` or `]]` in a key closes nothing","geml":"=== data {#d}\n{\"a]\": 1, \"]]\": 2}\n===\n\nOne [[#d[\"a]\"]]], two [[#d[\"]]\"]]] and a projection ![[#d[\"a]\"]]].\n","want":"data({\"]]\":2,\"a]\":1}) \"One \" ref(\"#d[\\\"a]\\\"]\" -> \"1\") \", two \" ref(\"#d[\\\"]]\\\"]\" -> \"2\") \" and a projection \" project(\"#d[\\\"a]\\\"]\" -> \"1\") \".\"","diagnostics":[]}
 ]

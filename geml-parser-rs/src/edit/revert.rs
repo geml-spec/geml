@@ -53,7 +53,7 @@ fn span_of<'a>(spans: &'a [(String, Span)], id: &str) -> Option<&'a Span> {
 
 fn slice(text: &str, span: Span, head_only: bool) -> String {
     let lines = split_physical(text);
-    let end = if head_only { span.start + 1 } else { span.end }.min(lines.len());
+    let end = if head_only { span.start + super::get::folded_head(&lines, span.start).1 } else { span.end }.min(lines.len());
     if span.start >= end {
         return String::new();
     }

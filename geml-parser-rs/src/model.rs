@@ -1,5 +1,7 @@
 //! The document model: what a parse produces.
 
+use std::sync::{Arc, OnceLock};
+
 use crate::diag::Diagnostic;
 use crate::json::Value;
 
@@ -127,6 +129,11 @@ pub struct Block {
     pub data: Vec<(String, Value)>,
     /// A `data` block's parsed value.
     pub value: Option<Value>,
+    /// A `data` block with no value tree in this run (§3.2, §3.3) — a remote
+    /// source, a format or an extension no engine reads, no host to read a
+    /// file with: what addresses it defers. A body an engine rejected is not
+    /// this: it holds nothing to address, and says so.
+    pub deferred: bool,
     /// The relation a `table` holds or a `view` publishes.
     pub table: Option<Table>,
     /// The opening fence's line.
@@ -175,7 +182,35 @@ impl Cell {
         let num = crate::num::parse_bare_number(&text);
         Cell { text, num, inlines: None }
     }
+
+    /// The cell with no content: one allocation, which every such cell of
+    /// every relation points at.
+    pub fn empty() -> Arc<Cell> {
+        static EMPTY: OnceLock<Arc<Cell>> = OnceLock::new();
+        EMPTY.get_or_init(|| Arc::new(Cell { text: String::new(), num: None, inlines: None })).clone()
+    }
+
+    /// The cell as a row holds it: the shared empty cell when it has no
+    /// content, and an allocation of its own otherwise.
+    pub fn shared(self) -> Arc<Cell> {
+        if self.text.is_empty() && self.num.is_none() && self.inlines.is_none() {
+            Cell::empty()
+        } else {
+            Arc::new(self)
+        }
+    }
 }
+
+/// One row of a relation, each cell held by pointer: every cell with no
+/// content is the one `Cell::empty`, and a relation copied for a view shares
+/// its source's cells. What writes a cell puts another in its place, or takes
+/// one of its own first (`Arc::make_mut`); the pointer is an `Arc`, so a
+/// document crosses threads as it did. A row is padded to the column count,
+/// and a record that lacks a key has an empty cell there: a thousand records
+/// of one distinct key each are a million cells, and a struct apiece they
+/// were a hundred megabytes for 11 KB of text, once per block holding the
+/// relation.
+pub type Row = Vec<Arc<Cell>>;
 
 /// A visual table's column alignment, from its separator row (§6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,8 +223,8 @@ pub enum Align {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Table {
     pub columns: Vec<String>,
-    pub rows: Vec<Vec<Cell>>,
-    pub summary: Option<Vec<Cell>>,
+    pub rows: Vec<Row>,
+    pub summary: Option<Row>,
     /// One entry per cell of the separator row, which need not be as wide
     /// as the header: a column past its end has none.
     pub align: Vec<Option<Align>>,
@@ -197,7 +232,7 @@ pub struct Table {
 
 impl Table {
     /// The relation with no alignment of its own.
-    pub fn new(columns: Vec<String>, rows: Vec<Vec<Cell>>, summary: Option<Vec<Cell>>) -> Table {
+    pub fn new(columns: Vec<String>, rows: Vec<Row>, summary: Option<Row>) -> Table {
         Table { columns, rows, summary, align: Vec::new() }
     }
 

@@ -66,7 +66,8 @@ Both are Worker variables (`wrangler.jsonc` → `vars`, or the dashboard):
 | Variable | Default | Meaning |
 |---|---|---|
 | `ALLOWED_ORIGINS` | `http://localhost:*,http://127.0.0.1:*` | Browser origins allowed to call the endpoint (MCP requires Origin validation). `scheme://host:*` matches any port; `*` allows every origin. Clients that send no `Origin` are not gated. |
-| `MAX_BODY_BYTES` | `2097152` | Request body cap; a larger document is refused with 413. |
+| `MAX_BODY_BYTES` | `2097152` | Request body cap; a larger document is refused with 413. Raise it where the runtime has the memory and CPU for larger documents (see *Limits*). |
+| `MAX_RESULT_BYTES` | `8388608` | Result cap, four times the request cap by default. A write answers with the whole document, so keep it above `MAX_BODY_BYTES`; a tool call whose result is larger comes back as that tool's error, telling the caller to read one block with `geml_get`. |
 
 ## Limits
 

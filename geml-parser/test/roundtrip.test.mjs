@@ -110,7 +110,19 @@ function semantic(node) {
 
 let pass = 0;
 let fail = 0;
+// A value `{{key}}` brings in is text wherever it lands (§4), so it can make a
+// model that no source without it spells: the serializer writes values, not
+// keys, and these come back different. Named here with the reason, so that a
+// new one has to be looked at rather than waved through.
+const NO_SOURCE = new Map([
+  ["interp.json:a value's brackets and parentheses close nothing: a link's text and destination hold the value whole", "a destination holding an unbalanced `)`: written out, it closes the destination"],
+  ["interp.json:a delimiter run beside a value flanks against the braces that were written, so `*{{v}}*` is emphasis whatever the value holds", "emphasis around text that begins and ends with a space: written out, the run flanks nothing"],
+  ["interp.json:an empty value leaves nothing, and what surrounds it is read as written", "emphasis around nothing: written out, `**` is two asterisks"],
+]);
+let skipped = 0;
+
 for (const { name, src } of corpus) {
+  if (NO_SOURCE.has(name)) { skipped++; continue; }
   const a = parse(src);
   const round = serialize(a);
   const b = parse(round);
@@ -136,5 +148,6 @@ for (const { name, src } of corpus) {
   }
 }
 
-console.log(`\nround-trip: ${pass} case(s) passed${fail ? `, ${fail} FAILED` : ""}.`);
+assert.equal(skipped, NO_SOURCE.size, "a case named in NO_SOURCE is no longer in the corpus");
+console.log(`\nround-trip: ${pass} case(s) passed${fail ? `, ${fail} FAILED` : ""}; ${skipped} whose model no source spells.`);
 if (fail) process.exit(1);

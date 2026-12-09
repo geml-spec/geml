@@ -2,6 +2,8 @@
 //! (`_project.mjs`) reads, so a JavaScript harness can run the suite's own
 //! projection over this implementation's output.
 
+use std::sync::Arc;
+
 use crate::json::{quote, to_json, Value};
 use crate::model::*;
 use crate::num::es_string;
@@ -86,7 +88,7 @@ fn list(l: &List) -> String {
     ])
 }
 
-fn cells(r: &[Cell]) -> String {
+fn cells(r: &[Arc<Cell>]) -> String {
     arr(r.iter().map(|c| {
         let mut f = vec![("text", quote(&c.text))];
         if let Some(n) = c.num {

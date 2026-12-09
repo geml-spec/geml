@@ -12,10 +12,10 @@
 // so a document of prose, tables and charts is fully self-contained with zero
 // network. Bundling those two engines offline is the next step (roadmap P0 #6).
 
-import { type Block, type Document, EMBED_TOTAL_CAP, type EmbedPart, nameKey, projectableInlines, selectEmbed } from "./geml.js";
+import { type Block, type Document, EMBED_TOTAL_CAP, type EmbedPart, builtinFormat, nameKey, projectableInlines, selectEmbed } from "./geml.js";
 import { type Inline, isSafeUrl } from "./inline.js";
 import { BLOCK_NESTING, CHAIN_DEPTH } from "./bounds.js";
-import { type Align, type TableCell, type TableModel } from "./table.js";
+import { type Align, type TableCell, type TableModel, delimitedLines } from "./table.js";
 import { type ChartModel } from "./chart.js";
 import { type Value } from "./attrs.js";
 import { docTitle, headingShift } from "./doc-title.js";
@@ -611,7 +611,12 @@ export class RenderCtx {
   }
 
   private media(n: Extract<Inline, { type: "image" }>): string {
-    const src = escAttr(relJoin(relDir(this.currentDocRel), n.src));
+    // Rebasing is string work, and `a/` + `../javascript:x` is `javascript:x`:
+    // a destination that carried no scheme when it was read can spell one once
+    // its `..` has folded away. So the gate stands after the join, as it does
+    // for a link.
+    const joined = relJoin(relDir(this.currentDocRel), n.src);
+    const src = escAttr(isSafeUrl(joined, true) ? joined : "");
     // `{width=… height=…}` (§5.1): only a non-negative integer becomes an
     // attribute. The value is interpolated into markup here, so the gate is the
     // one that matters — a bare number cannot carry a quote out of the attribute,
@@ -633,6 +638,11 @@ export class RenderCtx {
     if (n.href) href = n.href;
     else if (n.doc) href = `${relJoin(relDir(this.currentDocRel), n.doc).replace(/\.geml$/, ".html")}${n.anchor ? "#" + n.anchor : ""}`;
     else if (n.anchor) href = this.fragmentHref(n.anchor);
+    // The join above is string work: inside borrowed content, `a/` joined with
+    // `../javascript:alert(1)` IS `javascript:alert(1)`. Every other composed
+    // href in this file passes the scheme gate after it is composed; a link's
+    // did not, and the page carried a live `javascript:` URL.
+    if (!isSafeUrl(href)) href = "#";
     const rel = typeof n.attrs["rel"] === "string" ? ` rel="${escAttr(n.attrs["rel"] as string)}"` : "";
     const target = typeof n.attrs["target"] === "string" ? ` target="${escAttr(n.attrs["target"] as string)}"` : "";
     return `<a href="${escAttr(href)}"${rel}${target}>${this.inlines(n.children)}</a>`;
@@ -718,13 +728,16 @@ export class RenderCtx {
         // one value and reads from the top.
         const limit = this.opts.tableRows ?? 500;
         const src = typeof b.attrs["src"] === "string" ? (b.attrs["src"] as string) : undefined;
+        // The route's file names the format, whatever line range narrows it (§3.3).
         const fmt = typeof b.attrs["format"] === "string" ? (b.attrs["format"] as string)
-          : src !== undefined && /\.jsonl$/i.test(src) ? "jsonl" : "json";
+          : src !== undefined ? builtinFormat(src.replace(/#L\d+(?:-\d+)?$/, "")) : "json";
         let lines = b.raw ?? [];
         if (lines.every((l) => l.trim() === "")) {
           if (b.value !== undefined) {
             // src= content loaded at build time: preview the canonical form.
-            lines = fmt === "jsonl" && Array.isArray(b.value)
+            const delimited = fmt === "csv" || fmt === "tsv" ? delimitedLines(b.value, fmt) : null;
+            lines = delimited !== null ? delimited
+              : fmt === "jsonl" && Array.isArray(b.value)
               ? b.value.map((v) => JSON.stringify(v))
               : JSON.stringify(b.value, null, 2).split("\n");
           } else if (src !== undefined) {

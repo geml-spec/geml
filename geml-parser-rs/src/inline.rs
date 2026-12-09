@@ -7,7 +7,7 @@ use crate::bounds::INLINE_NESTING;
 use crate::diag::Diags;
 use crate::json::Value;
 use crate::model::Inline;
-use crate::uni::{is_name, is_name_char, is_punct_or_symbol, is_ws};
+use crate::uni::{is_js_ws, is_name, is_name_char, is_punct_or_symbol, is_ws, trim_js};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpanKind {
@@ -85,8 +85,12 @@ pub struct RefTarget {
 /// Does `s` begin with a URL scheme (`[A-Za-z][A-Za-z0-9+.-]*:`) once the
 /// characters U+0000–U+0020 a user agent would strip are removed (§9.5)?
 pub fn scheme_of(s: &str) -> Option<String> {
-    let t: String = s.chars().filter(|c| (*c as u32) > 0x20).collect();
-    let mut chars = t.chars();
+    scheme_in(s.chars())
+}
+
+/// `scheme_of` over characters, read only as far as a scheme could run.
+fn scheme_in(chars: impl Iterator<Item = char>) -> Option<String> {
+    let mut chars = chars.filter(|c| (*c as u32) > 0x20);
     let first = chars.next()?;
     if !first.is_ascii_alphabetic() {
         return None;
@@ -191,59 +195,19 @@ pub fn split_anchor(anchor: &str) -> Option<(String, Vec<Step>)> {
     Some((id.to_string(), parse_steps(&anchor[cut..])?))
 }
 
-/// A reference target `[doc]#id[coordinate]` (§5.2), or `None` when the text
-/// is not one. A document part never carries a URL scheme.
+/// A reference target `[doc]#fragment` (§5.2), or `None` when the text is
+/// not one: trimmed, it has a `#` with something after it, and what stands
+/// before the `#` carries no URL scheme. The fragment is whatever follows the
+/// `#` — one that is no block address is a reference that does not resolve,
+/// not literal text.
 pub fn parse_ref_target(s: &str) -> Option<RefTarget> {
-    let s = s.trim();
+    let s = trim_js(s);
     let hash = s.find('#')?;
     let (doc, anchor) = (&s[..hash], &s[hash + 1..]);
-    if doc.chars().any(|c| c.is_whitespace() || c == '[' || c == ']') || scheme_of(doc).is_some() {
+    if anchor.is_empty() || scheme_of(doc).is_some() {
         return None;
     }
-    split_anchor(anchor)?;
-    Some(RefTarget { doc: if doc.is_empty() { None } else { Some(doc.to_string()) }, anchor: anchor.to_string() })
-}
-
-/// Whether `t` has the shape of a reference target — `[doc]#id`, then steps
-/// each a quoted string or a run of NAME characters — read only as far as it
-/// keeps that shape. A target is built and parsed only once it has it, so
-/// text that merely opens like a reference costs no more than its first wrong
-/// character: a line of nested `[[` built a target as long as the line from
-/// every one of them.
-fn ref_shape(t: &[char]) -> bool {
-    let start = t.iter().position(|c| !c.is_whitespace()).unwrap_or(t.len());
-    let end = t.iter().rposition(|c| !c.is_whitespace()).map_or(start, |e| e + 1);
-    let t = &t[start..end];
-    let Some(hash) = t.iter().position(|c| matches!(c, '#' | '[' | ']') || c.is_whitespace()) else { return false };
-    let id = t[hash + 1..].iter().take_while(|c| is_name_char(**c)).count();
-    if t[hash] != '#' || id == 0 {
-        return false;
-    }
-    let mut i = hash + 1 + id;
-    while i < t.len() {
-        if t[i] != '[' {
-            return false;
-        }
-        i += 1;
-        if t.get(i) == Some(&'"') {
-            i += 1;
-            while i < t.len() && t[i] != '"' {
-                i += if t[i] == '\\' { 2 } else { 1 };
-            }
-            i += 1;
-        } else {
-            let n = t[i..].iter().take_while(|c| is_name_char(**c)).count();
-            if n == 0 {
-                return false;
-            }
-            i += n;
-        }
-        if t.get(i) != Some(&']') {
-            return false;
-        }
-        i += 1;
-    }
-    true
+    Some(RefTarget { doc: (!doc.is_empty()).then(|| doc.to_string()), anchor: anchor.to_string() })
 }
 
 /// The pieces phase 1 produces: literal text, which phase 2 scans for
@@ -264,12 +228,25 @@ pub struct InlineCtx<'a> {
     /// `{{key}}` reads the merged `meta` (§4). A table cell is read
     /// without it: there `{{key}}` is text.
     pub interpolate: bool,
+    /// The text ends where a line of prose ends — a paragraph's or a list
+    /// item's — so a `\` closing it is a hard break (§5.1). A heading's text
+    /// (which folds instead) and a table cell's end at no line end.
+    pub line_end: bool,
+    /// The values `{{key}}` was replaced by in the text being read, by the
+    /// index their marks carry (`mark`).
+    subs: Vec<String>,
     reported_depth: bool,
 }
 
 impl<'a> InlineCtx<'a> {
     pub fn new(meta: &'a [(String, Value)], diags: &'a mut Diags, line: usize) -> Self {
-        InlineCtx { meta, diags, line, markdown: false, interpolate: true, reported_depth: false }
+        InlineCtx { meta, diags, line, markdown: false, interpolate: true, line_end: false, subs: Vec::new(), reported_depth: false }
+    }
+
+    /// The same context, for text that ends at the end of a line of prose.
+    pub fn at_line_end(mut self) -> Self {
+        self.line_end = true;
+        self
     }
 
     /// The same context, with `{{key}}` read as text.
@@ -294,9 +271,129 @@ impl<'a> InlineCtx<'a> {
 
 /// Parse a run of inline source text.
 pub fn parse_inline(src: &str, ctx: &mut InlineCtx) -> Vec<Inline> {
-    let chars: Vec<char> = src.chars().collect();
+    let mut chars: Vec<char> = src.chars().collect();
+    let had = ctx.subs.len();
+    if ctx.interpolate && !ctx.markdown && src.contains("{{") {
+        chars = mark(&chars, ctx);
+    }
+    let exp = (ctx.subs.len() > had).then(|| Expansion::of(&chars, &ctx.subs));
     let ends = if chars.contains(&'[') { Ends::of(&chars) } else { Ends::default() };
-    parse_chars(&chars, ctx, false, 0, Window { ends: &ends, off: 0 }).0
+    parse_chars(&chars, ctx, false, 0, Window { ends: &ends, off: 0, exp: exp.as_ref() }).0
+}
+
+/// §4: the single pass over flow text that replaces `{{key}}`. It honours the
+/// verbatim atoms of §5.3(1) — an escaped character, a code span, inline math
+/// — and puts a mark where each value goes: U+0000, the value's index,
+/// U+0000. The value itself is not in the text that is read afterwards, which
+/// is how it stays what §4 says it is, never rescanned: no character of it
+/// opens an atom, closes a bracket or flanks a delimiter. §0.4 leaves no
+/// U+0000 in a document, so none stands there by accident. An unknown key is
+/// reported and stays as written.
+fn mark(chars: &[char], ctx: &mut InlineCtx) -> Vec<char> {
+    let mut out = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' if i + 1 < chars.len() => {
+                out.extend(&chars[i..i + 2]);
+                i += 2;
+            }
+            '`' => {
+                let n = run_len(chars, i, '`');
+                let end = code_close(chars, i + n, n).map_or(i + n, |close| close + n);
+                out.extend(&chars[i..end]);
+                i = end;
+            }
+            '$' => match chars[i + 1..].iter().position(|c| *c == '$') {
+                Some(p) if p > 0 => {
+                    out.extend(&chars[i..i + p + 2]);
+                    i += p + 2;
+                }
+                _ => {
+                    out.push(c);
+                    i += 1;
+                }
+            },
+            '{' => match interp_at(chars, i) {
+                Some((key, len)) => {
+                    match ctx.meta.iter().find(|(k, _)| *k == key) {
+                        Some((_, v)) => {
+                            out.push('\0');
+                            out.extend(ctx.subs.len().to_string().chars());
+                            out.push('\0');
+                            ctx.subs.push(v.scalar_text().unwrap_or_default());
+                        }
+                        None => {
+                            ctx.diags.push("unknown-metadata-reference", ctx.line, format!("`{{{{{key}}}}}` names a key no `=== meta` block defines"));
+                            out.extend(&chars[i..i + len]);
+                        }
+                    }
+                    i += len;
+                }
+                None => {
+                    out.push(c);
+                    i += 1;
+                }
+            },
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The mark at `chars[i] == '\0'`: the index it carries and how long it is.
+fn mark_at(chars: &[char], i: usize) -> Option<(usize, usize)> {
+    let digits = chars[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 || chars.get(i + 1 + digits) != Some(&'\0') {
+        return None;
+    }
+    chars[i + 1..i + 1 + digits].iter().collect::<String>().parse().ok().map(|n| (n, digits + 2))
+}
+
+/// A text with its marks expanded: what a destination, a target or an id is
+/// cut from, so that it carries the values.
+struct Expansion {
+    chars: Vec<char>,
+    /// Where each index of the marked text falls in `chars`.
+    at: Vec<u32>,
+    /// `Ends::frag`, read over the expanded text.
+    frag: Vec<u32>,
+}
+
+impl Expansion {
+    fn of(chars: &[char], subs: &[String]) -> Expansion {
+        let mut out: Vec<char> = Vec::with_capacity(chars.len());
+        let mut at = Vec::with_capacity(chars.len() + 1);
+        let mut k = 0;
+        while k < chars.len() {
+            if chars[k] == '\0' {
+                if let Some((value, len)) = mark_at(chars, k).and_then(|(n, len)| subs.get(n).map(|v| (v, len))) {
+                    at.extend(std::iter::repeat(out.len() as u32).take(len));
+                    out.extend(value.chars());
+                    k += len;
+                    continue;
+                }
+            }
+            at.push(out.len() as u32);
+            out.push(chars[k]);
+            k += 1;
+        }
+        at.push(out.len() as u32);
+        let n = out.len();
+        let mut frag = vec![NONE; n + 2];
+        let mut solid = NONE;
+        for k in (0..n).rev() {
+            frag[k] = if out[k] == '#' { solid } else { frag[k + 1] };
+            if !is_js_ws(out[k]) {
+                solid = k as u32;
+            }
+        }
+        Expansion { chars: out, at, frag }
+    }
 }
 
 /// The nodes of one nesting level — `depth` links and images in — and how
@@ -338,9 +435,15 @@ struct Ends {
     /// scan from here meets at depth zero, escapes, code spans and inline math
     /// passed over as phase 1 reads them.
     label: Vec<u32>,
-    /// The `]` a reference's target closes at: quoted strings opaque, a line
-    /// break outside them ending the scan.
+    /// The `]` a reference's target closes at: brackets nest, the quoted
+    /// string that opens a coordinate step (`["…"]`) is opaque, and a line
+    /// break outside one ends the scan.
     wiki: Vec<u32>,
+    /// The first `]` at or after here on the line: where a footnote's id ends.
+    bracket: Vec<u32>,
+    /// The first character that is not white space after the nearest `#`: a
+    /// target has a fragment when that falls before its `]`.
+    frag: Vec<u32>,
     /// The `)` a destination closes at: a `\` passes over what follows it, a
     /// line break ends the scan.
     paren: Vec<u32>,
@@ -352,7 +455,14 @@ struct Ends {
 impl Ends {
     fn of(chars: &[char]) -> Ends {
         let n = chars.len();
-        let mut e = Ends { label: vec![NONE; n + 2], wiki: vec![NONE; n + 2], paren: vec![NONE; n + 2], attr: vec![NONE; n + 2] };
+        let mut e = Ends {
+            label: vec![NONE; n + 2],
+            wiki: vec![NONE; n + 2],
+            bracket: vec![NONE; n + 2],
+            frag: vec![NONE; n + 2],
+            paren: vec![NONE; n + 2],
+            attr: vec![NONE; n + 2],
+        };
         // The same scans begun inside a quoted span.
         let mut wiki_q = vec![NONE; n + 2];
         let mut attr_q = vec![NONE; n + 2];
@@ -361,6 +471,8 @@ impl Ends {
         let mut runs: HashMap<usize, usize> = HashMap::new();
         let mut run = 0usize;
         let mut dollar: Option<usize> = None;
+        // The nearest character past this one that is not white space.
+        let mut solid = NONE;
         let then = |v: &[u32], j: u32| if j == NONE { NONE } else { v[j as usize + 1] };
         for k in (0..n).rev() {
             let c = chars[k];
@@ -392,12 +504,21 @@ impl Ends {
                 _ => wiki_q[k + 1],
             };
             e.wiki[k] = match c {
-                '"' => then(&e.wiki, wiki_q[k + 1]),
+                '[' if next == Some('"') => then(&e.wiki, then(&e.wiki, wiki_q[k + 2])),
                 '[' => then(&e.wiki, e.wiki[k + 1]),
                 ']' => k as u32,
                 '\n' => NONE,
                 _ => e.wiki[k + 1],
             };
+            e.bracket[k] = match c {
+                ']' => k as u32,
+                '\n' => NONE,
+                _ => e.bracket[k + 1],
+            };
+            e.frag[k] = if c == '#' { solid } else { e.frag[k + 1] };
+            if !is_js_ws(c) {
+                solid = k as u32;
+            }
             e.paren[k] = match c {
                 '\\' if next.is_some() => e.paren[k + 2],
                 '(' => then(&e.paren, e.paren[k + 1]),
@@ -426,6 +547,8 @@ impl Ends {
 struct Window<'a> {
     ends: &'a Ends,
     off: usize,
+    /// The whole text with its `{{key}}` marks expanded, when it has any.
+    exp: Option<&'a Expansion>,
 }
 
 impl Window<'_> {
@@ -434,6 +557,15 @@ impl Window<'_> {
     fn close(&self, ends: &[u32], chars: &[char], from: usize) -> Option<usize> {
         let j = *ends.get(self.off + from)?;
         (j != NONE && (j as usize) < self.off + chars.len()).then(|| j as usize - self.off)
+    }
+
+    /// What `chars[from..to]` reads as with its `{{key}}` marks expanded (§4):
+    /// the text of a destination, a target or an id.
+    fn text(&self, chars: &[char], from: usize, to: usize) -> String {
+        match self.exp {
+            Some(e) => e.chars[e.at[self.off + from] as usize..e.at[self.off + to] as usize].iter().collect(),
+            None => chars[from..to].iter().collect(),
+        }
     }
 
     /// The `]` that closes the label opened at `chars[i] == '['`.
@@ -445,19 +577,37 @@ impl Window<'_> {
     /// the index after its `)`.
     fn dest_end(&self, chars: &[char], i: usize) -> Option<(String, usize)> {
         let k = self.close(&self.ends.paren, chars, i + 1)?;
-        let s: String = chars[i + 1..k].iter().collect();
-        Some((s.trim().to_string(), k + 1))
+        Some((self.text(chars, i + 1, k).trim().to_string(), k + 1))
     }
 
     /// `[[target]]` starting at `chars[i] == '['`: the reference it writes
-    /// and the index after the closing `]]`. Brackets nest and a quoted string
-    /// is opaque, so a coordinate's own brackets stay inside the target.
+    /// and the index after the closing `]]`. Brackets nest and a coordinate's
+    /// quoted string is opaque, so its own brackets stay inside the target.
+    ///
+    /// Whether the target has a fragment and whether it opens with a scheme
+    /// are read before it is built, the first from `Ends` and the second only
+    /// as far as the white space before a scheme and the scheme itself could
+    /// run: text that merely opens like a reference costs no more than that,
+    /// where a line of nested `[[` built a target as long as the line from
+    /// every one of them.
     fn wiki_ref(&self, chars: &[char], i: usize) -> Option<(RefTarget, usize)> {
         let k = self.close(&self.ends.wiki, chars, i + 2)?;
-        if chars.get(k + 1) != Some(&']') || !ref_shape(&chars[i + 2..k]) {
+        if chars.get(k + 1) != Some(&']') {
             return None;
         }
-        Some((parse_ref_target(&chars[i + 2..k].iter().collect::<String>())?, k + 2))
+        // The same two questions of the text as it reads once its marks are
+        // expanded, where it has any: the target is that text.
+        let (text, fragment): (&[char], bool) = match self.exp {
+            Some(e) => {
+                let (a, b) = (e.at[self.off + i + 2] as usize, e.at[self.off + k] as usize);
+                (&e.chars[a..b], e.frag[a] != NONE && (e.frag[a] as usize) < b)
+            }
+            None => (&chars[i + 2..k], self.close(&self.ends.frag, chars, i + 2).is_some_and(|f| f < k)),
+        };
+        if !fragment || scheme_in(text.iter().copied().skip_while(|c| is_js_ws(*c))).is_some() {
+            return None;
+        }
+        parse_ref_target(&text.iter().collect::<String>()).map(|t| (t, k + 2))
     }
 
     /// Markdown's `[[…]]` starting at `chars[i] == '['`: what is between the
@@ -572,7 +722,7 @@ fn phase1(chars: &[char], ctx: &mut InlineCtx, in_link: bool, depth: usize, w: W
             ctx.too_deep();
             return (vec![Inline::Text(chars[from..to].iter().collect())], 0);
         }
-        parse_chars(&chars[from..to], ctx, in_link, depth + 1, Window { ends: w.ends, off: w.off + from })
+        parse_chars(&chars[from..to], ctx, in_link, depth + 1, Window { ends: w.ends, off: w.off + from, exp: w.exp })
     };
     while i < n {
         let c = chars[i];
@@ -581,6 +731,10 @@ fn phase1(chars: &[char], ctx: &mut InlineCtx, in_link: bool, depth: usize, w: W
                 if chars.get(i + 1) == Some(&'\n') {
                     atom!(Inline::Break, '\\', '\n');
                     i += 2;
+                } else if i + 1 == n && depth == 0 && ctx.line_end {
+                    // The last line of a paragraph or a list item ends with it.
+                    atom!(Inline::Break, '\\', '\\');
+                    i += 1;
                 } else if let Some(e) = chars.get(i + 1).filter(|e| e.is_ascii_punctuation()) {
                     let e = *e;
                     atom!(Inline::Text(e.to_string()), '\\', e);
@@ -617,26 +771,16 @@ fn phase1(chars: &[char], ctx: &mut InlineCtx, in_link: bool, depth: usize, w: W
                     i += 1;
                 }
             },
-            '{' if ctx.markdown || !ctx.interpolate => {
-                buf.push('{');
-                i += 1;
-            }
-            '{' => match interp_at(chars, i) {
-                Some((key, len)) => {
-                    match ctx.meta.iter().find(|(k, _)| *k == key) {
-                        Some((_, v)) => {
-                            let text = v.scalar_text().unwrap_or_default();
-                            atom!(Inline::Text(text), '{', '}');
-                        }
-                        None => {
-                            ctx.diags.push("unknown-metadata-reference", ctx.line, format!("`{{{{{key}}}}}` names a key no `=== meta` block defines"));
-                            buf.extend(&chars[i..i + len]);
-                        }
-                    }
+            // §4: a `{{key}}` the single pass replaced (`mark`). Its value is
+            // text and nothing else; a delimiter run beside it flanks against
+            // the braces that were written.
+            '\0' => match mark_at(chars, i).and_then(|(n, len)| ctx.subs.get(n).map(|v| (v.clone(), len))) {
+                Some((value, len)) => {
+                    atom!(Inline::Text(value), '{', '}');
                     i += len;
                 }
                 None => {
-                    buf.push('{');
+                    buf.push(c);
                     i += 1;
                 }
             },
@@ -645,13 +789,22 @@ fn phase1(chars: &[char], ctx: &mut InlineCtx, in_link: bool, depth: usize, w: W
                     && (if c == '[' { chars.get(i + 1) == Some(&'[') } else { chars.get(i + 1) == Some(&'[') && chars.get(i + 2) == Some(&'[') })
                     && w.wikilink(chars, if c == '!' { i + 1 } else { i }).is_some() =>
             {
-                let (node, end) =
-                    w.wikilink(chars, if c == '!' { i + 1 } else { i }).map(|(text, end)| (wikilink_node(&text, &chars[i..end]), end)).expect("checked above");
+                let (text, end) = w.wikilink(chars, if c == '!' { i + 1 } else { i }).expect("checked above");
+                // A wikilink to a GEML document keeps GEML's check, fragment or
+                // none: with none it is text, and the name is handed on.
+                if let (name, None) = wikilink_parts(&text) {
+                    if name.to_ascii_lowercase().ends_with(".geml") {
+                        ctx.diags.named.push((name, ctx.line));
+                    }
+                }
+                let node = wikilink_node(&text, &chars[i..end]);
                 atom!(node, c, ']');
                 i = end;
             }
             '!' if chars.get(i + 1) == Some(&'[') => {
-                if chars.get(i + 2) == Some(&'[') {
+                // Markdown has neither GEML form: a `[[…]]` there that is no
+                // wikilink is text.
+                if chars.get(i + 2) == Some(&'[') && !ctx.markdown {
                     if let Some((rt, end)) = w.wiki_ref(chars, i + 1) {
                         atom!(Inline::Project { doc: rt.doc, anchor: rt.anchor, value: None, base: None }, '!', ']');
                         i = end;
@@ -676,7 +829,7 @@ fn phase1(chars: &[char], ctx: &mut InlineCtx, in_link: bool, depth: usize, w: W
                 i += 1;
             }
             '[' => {
-                if !in_link && chars.get(i + 1) == Some(&'[') {
+                if !in_link && !ctx.markdown && chars.get(i + 1) == Some(&'[') {
                     if let Some((rt, end)) = w.wiki_ref(chars, i) {
                         atom!(Inline::AutoRef { doc: rt.doc, anchor: rt.anchor, value: None, base: None }, '[', ']');
                         i = end;
@@ -684,13 +837,18 @@ fn phase1(chars: &[char], ctx: &mut InlineCtx, in_link: bool, depth: usize, w: W
                     }
                 }
                 if chars.get(i + 1) == Some(&'^') {
-                    // A footnote's id is a NAME, so its `]` is the first
-                    // character past the run of NAME characters.
-                    let p = chars[i + 2..].iter().take_while(|c| is_name_char(**c)).count();
-                    if p > 0 && chars.get(i + 2 + p) == Some(&']') {
-                        atom!(Inline::Footnote(chars[i + 2..i + 2 + p].iter().collect()), '[', ']');
-                        i = i + 3 + p;
-                        continue;
+                    // §5.2: a footnote's id is what stands between `[^` and the
+                    // first `]` on the line, trimmed, whatever it is — one
+                    // that can name no block is a footnote that does not
+                    // resolve, never text. With nothing there, `[^` is text.
+                    if let Some(k) = w.close(&w.ends.bracket, chars, i + 2) {
+                        let id = w.text(chars, i + 2, k);
+                        let id = trim_js(&id);
+                        if !id.is_empty() {
+                            atom!(Inline::Footnote(id.to_string()), '[', ']');
+                            i = k + 1;
+                            continue;
+                        }
                     }
                 }
                 if !in_link {
@@ -1079,12 +1237,24 @@ mod tests {
         assert_eq!(parse_ref_target("o.geml#p").unwrap().doc.as_deref(), Some("o.geml"));
         assert!(parse_ref_target("javascript:alert(1)#x").is_none());
         assert!(parse_ref_target("x").is_none());
-        assert!(parse_ref_target("#").is_none());
-        assert!(parse_ref_target("a b#x").is_none());
-        assert!(parse_ref_target("#a[").is_none());
-        assert!(parse_ref_target("#a[x y]").is_none());
-        assert!(parse_ref_target("#a[\"x").is_none());
-        assert!(parse_ref_target("#a[1]x").is_none());
+        assert!(parse_ref_target("#").is_none() && parse_ref_target(" # \u{feff}").is_none() && parse_ref_target("o.geml#").is_none());
+        // Whatever follows the `#` is the fragment, and whatever precedes it
+        // the document: neither is trimmed where it meets the `#`.
+        assert_eq!(parse_ref_target("a b#x").unwrap().doc.as_deref(), Some("a b"));
+        assert_eq!(parse_ref_target(" o.geml #p q ").map(|t| (t.doc, t.anchor)), Some((Some("o.geml ".to_string()), "p q".to_string())));
+        for (text, anchor) in [
+            ("#a[", "a["),
+            ("#a[x y]", "a[x y]"),
+            ("#a[\"x", "a[\"x"),
+            ("#a[1]x", "a[1]x"),
+            ("#a\u{1F600}", "a\u{1F600}"),
+            ("# a#b", " a#b"),
+            ("#\u{85}", "\u{85}"),
+        ] {
+            let t = parse_ref_target(text).unwrap();
+            assert_eq!((t.doc, t.anchor.as_str()), (None, anchor), "{text}");
+            assert!(split_anchor(anchor).is_none(), "{text}");
+        }
         assert_eq!(parse_steps("[summary][\"a\\\"b\"][0]").unwrap(), vec![Step::Word("summary".into()), Step::Key("a\"b".into()), Step::Index(0)]);
         assert!(parse_steps("[\"\\x\"]").is_none());
     }

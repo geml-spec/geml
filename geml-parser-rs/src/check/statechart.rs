@@ -10,6 +10,9 @@
 //! variable's value, so its own keys name no further variable. The warnings —
 //! a state nothing reaches, a state with no way out — are held back while the
 //! chart carries an error, since a broken edge would make them guesses.
+//!
+//! A chart the checks pass is also what the Markdown projection draws (§2.7):
+//! `mermaid` writes it as the Mermaid `stateDiagram-v2` the reference does.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -19,7 +22,7 @@ use crate::host::Host;
 use crate::json::{self, Value};
 use crate::model::{Block, Document, Item};
 use crate::resolve::{Found, Index, Resolver, Target};
-use crate::uni::is_name;
+use crate::uni::{cmp_utf16, is_name, trim_js};
 use crate::vocab::Level::{Error as E, Warning as W};
 
 const TYPES: &[&str] = &["object", "array", "string", "number", "integer", "boolean", "null"];
@@ -33,7 +36,7 @@ fn walk(name: &str, r: &Resolver, items: &[Item], out: &mut Out) {
     for it in items {
         let Item::Block(b) = it else { continue };
         if b.type_name == "diagram" && b.attr_text("format").as_deref() == Some("geml-statechart") {
-            chart(name, r, b, out);
+            chart(name, Some(r), b, out);
         }
         walk(name, r, &b.children, out);
     }
@@ -70,7 +73,10 @@ enum Reached {
     Unknown,
 }
 
-fn reach(r: &Resolver, reference: &str) -> Reached {
+/// With no resolver the block is read alone (§2.7's projection): a reference
+/// is not followed, and what it reaches is not known — which is no error.
+fn reach(r: Option<&Resolver>, reference: &str) -> Reached {
+    let Some(r) = r else { return Reached::Unknown };
     let (d, id) = split_ref(reference.trim());
     match r.target(d, id) {
         Target::NoHost => Reached::Unknown,
@@ -102,9 +108,10 @@ impl Chart<'_> {
     }
 }
 
-fn chart(name: &str, r: &Resolver, b: &Block, out: &mut Out) {
+/// Check one chart, and hand back its definition when it carries no error.
+fn chart(name: &str, r: Option<&Resolver>, b: &Block, out: &mut Out) -> Option<Vec<(String, Value)>> {
     let mut c = Chart { at: addr(name, b), out, errors: 0 };
-    let Some(def) = definition(r, b, &mut c) else { return };
+    let def = definition(r, b, &mut c)?;
 
     // States: every key of `states` is a state, whatever else is wrong with it,
     // so a transition into it is not also reported.
@@ -173,6 +180,7 @@ fn chart(name: &str, r: &Resolver, b: &Block, out: &mut Out) {
         Some(Value::Array(ts)) => {
             // How many transitions join each pair, for a label that tells them apart.
             let mut pairs: HashMap<(String, String), usize> = HashMap::new();
+            let mut checked: HashMap<String, Checked> = HashMap::new();
             for t in ts {
                 if let (Some(Value::String(f)), Some(Value::String(to))) = (t.get("from"), t.get("to")) {
                     *pairs.entry((f.clone(), to.clone())).or_default() += 1;
@@ -224,7 +232,7 @@ fn chart(name: &str, r: &Resolver, b: &Block, out: &mut Out) {
                     c.err("statechart-transition", format!("{label} carries `event`, which v1 reserves for v2"));
                 }
                 if let Some(g) = t.get("guard") {
-                    guard(r, g, &label, vars.as_ref(), &mut c);
+                    guard(r, g, &label, vars.as_ref(), &mut checked, &mut c);
                 }
                 if let Some(a) = t.get("actions") {
                     actions(a, &label, vars.as_ref(), &mut c);
@@ -247,9 +255,9 @@ fn chart(name: &str, r: &Resolver, b: &Block, out: &mut Out) {
     }
 
     if c.errors > 0 {
-        return;
+        return None;
     }
-    let (Some(states), Some(initial)) = (states, initial) else { return };
+    let (Some(states), Some(initial)) = (states, initial) else { return None };
     let mut reached: HashSet<&str> = HashSet::from([initial.as_str()]);
     let mut queue = VecDeque::from([initial.as_str()]);
     while let Some(s) = queue.pop_front() {
@@ -269,11 +277,12 @@ fn chart(name: &str, r: &Resolver, b: &Block, out: &mut Out) {
             c.out.push("statechart-dead-end", W, c.at.clone(), format!("state `{s}` has no transition out and is not marked final"));
         }
     }
+    Some(def)
 }
 
 /// The definition: the body, or the `data` block `data=` names (§2.8). `None`
 /// when there is none to check — reported, or in a document no host reaches.
-fn definition(r: &Resolver, b: &Block, c: &mut Chart) -> Option<Vec<(String, Value)>> {
+fn definition(r: Option<&Resolver>, b: &Block, c: &mut Chart) -> Option<Vec<(String, Value)>> {
     let body = b.raw.join("\n");
     let has_body = !body.trim().is_empty();
     if let Some(d) = b.attr_text("data") {
@@ -326,32 +335,69 @@ fn state(id: &str, v: &Value, c: &mut Chart) {
     }
 }
 
-fn guard(r: &Resolver, g: &Value, label: &str, vars: Option<&HashSet<String>>, c: &mut Chart) {
-    let (schema, at) = match g {
-        Value::Object(_) => (g.clone(), "guard".to_string()),
-        Value::String(s) if is_ref(s) => match reach(r, s) {
-            Reached::Object(m) => (Value::Object(m), s.clone()),
-            Reached::Unknown => return,
-            Reached::Not => {
-                c.err("statechart-guard", format!("{label}: `{s}` does not resolve to a `data` block whose value is an object"));
+/// What checking a guard a reference names found: each problem as its message
+/// after the transition's label, and the variables it reads that `vars` lacks.
+/// `None` for a reference that could not be followed, which says nothing.
+type Checked = Option<Rc<(Vec<String>, Vec<String>)>>;
+
+fn guard(r: Option<&Resolver>, g: &Value, label: &str, vars: Option<&HashSet<String>>, checked: &mut HashMap<String, Checked>, c: &mut Chart) {
+    match g {
+        Value::Object(_) => {
+            let (problems, undeclared) = check_guard(g, "guard", vars);
+            tell(label, &problems, &undeclared, c);
+        }
+        // §2.5: a guard a reference names is checked once, and what is wrong
+        // with it is said for the first transition that names it. Checked and
+        // said for each, n transitions sharing one `#g` of n properties copied
+        // and walked it n times — and a faulty one filled the report with n
+        // copies of each problem: 43 KB of chart gave a million diagnostics.
+        Value::String(s) if is_ref(s) => {
+            if checked.contains_key(s) {
                 return;
             }
-        },
-        Value::String(_) => return,
-        _ => {
-            c.err("statechart-guard", format!("{label}: `guard` is neither an object nor a string"));
-            return;
+            let found = match reach(r, s) {
+                Reached::Object(m) => Some(Rc::new(check_guard(&Value::Object(m), s, vars))),
+                Reached::Unknown => None,
+                Reached::Not => Some(Rc::new((vec![format!(": `{s}` does not resolve to a `data` block whose value is an object")], Vec::new()))),
+            };
+            if let Some(found) = &found {
+                tell(label, &found.0, &found.1, c);
+            }
+            checked.insert(s.clone(), found);
         }
-    };
+        Value::String(_) => {}
+        _ => c.err("statechart-guard", format!("{label}: `guard` is neither an object nor a string")),
+    }
+}
+
+/// A guard's problems and the variables it reads that are not declared, with
+/// no transition named yet.
+fn check_guard(schema: &Value, at: &str, vars: Option<&HashSet<String>>) -> (Vec<String>, Vec<String>) {
+    let mut scratch = Out::default();
     let mut reads = Vec::new();
-    subset(&schema, &at, true, &mut reads, label, c);
+    {
+        let mut c = Chart { at: String::new(), out: &mut scratch, errors: 0 };
+        subset(schema, at, true, &mut reads, "", &mut c);
+    }
+    let problems = scratch.list.into_iter().map(|d| d.message).collect();
+    let mut undeclared = Vec::new();
     if let Some(vars) = vars {
         let mut told = HashSet::new();
         for v in reads {
             if !vars.contains(&v) && told.insert(v.clone()) {
-                c.err("statechart-guard", format!("{label}: the guard reads `{v}`, which is not in `vars`"));
+                undeclared.push(v);
             }
         }
+    }
+    (problems, undeclared)
+}
+
+fn tell(label: &str, problems: &[String], undeclared: &[String], c: &mut Chart) {
+    for p in problems {
+        c.err("statechart-guard", format!("{label}{p}"));
+    }
+    for v in undeclared {
+        c.err("statechart-guard", format!("{label}: the guard reads `{v}`, which is not in `vars`"));
     }
 }
 
@@ -466,6 +512,142 @@ fn actions(a: &Value, label: &str, vars: Option<&HashSet<String>>, c: &mut Chart
                 }
             }
             _ => c.err("statechart-actions", format!("{label}: `reset` is not an array of names")),
+        }
+    }
+}
+
+/// §2.7: the chart written in `b`'s body as a Mermaid `stateDiagram-v2`,
+/// which GitHub draws, one statement to a line — or `None` when the chart
+/// carries an error (§3). The block is read alone, as the reference parser
+/// projects it: a guard that is a reference is not followed — its edge takes
+/// the reference's id (§2.6), and `check` says whether it resolves.
+pub fn mermaid(b: &Block) -> Option<Vec<String>> {
+    let def = chart("", None, b, &mut Out::default())?;
+    let mut lines = vec!["stateDiagram-v2".to_string()];
+    let mut alias: HashMap<&str, String> = HashMap::new();
+    let mut finals: Vec<&String> = Vec::new();
+    if let Some(Value::Object(m)) = get(&def, "states") {
+        let states = listed(m);
+        // A state whose id Mermaid cannot write goes by an alias, `s<n>`, that
+        // is no other state's name. The number it is tried at only goes up, so
+        // the search is one pass over the states' own `sN` names however they
+        // are laid out.
+        let mut taken: HashSet<String> = states.iter().filter(|(id, _)| mermaid_id(id)).map(|(id, _)| id.clone()).collect();
+        let mut next = 0;
+        for (id, state) in states {
+            let mut name = id.clone();
+            if !mermaid_id(id) {
+                name = format!("s{next}");
+                while taken.contains(&name) {
+                    next += 1;
+                    name = format!("s{next}");
+                }
+                taken.insert(name.clone());
+            }
+            let title = match state.get("title") {
+                Some(Value::String(t)) => t,
+                _ => id,
+            };
+            if name != *id || title != id {
+                lines.push(format!("    state \"{}\" as {name}", one_line(&title.replace('"', "'"))));
+            }
+            if state.get("final") == Some(&Value::Bool(true)) {
+                finals.push(id);
+            }
+            alias.insert(id, name);
+        }
+    }
+    let name = |id: &String| alias.get(id.as_str()).unwrap_or(id).clone();
+    if let Some(Value::String(initial)) = get(&def, "initial") {
+        lines.push(format!("    [*] --> {}", name(initial)));
+    }
+    if let Some(Value::Array(transitions)) = get(&def, "transitions") {
+        for t in transitions {
+            if let (Some(Value::String(from)), Some(Value::String(to))) = (t.get("from"), t.get("to")) {
+                // A `#` or a `:` in a label would end it, and a line break the statement.
+                let label = edge_label(t.get("guard")).replace(['#', ':', '\r', '\n'], " ");
+                let label = match trim_js(&label) {
+                    "" => String::new(),
+                    text => format!(" : {text}"),
+                };
+                lines.push(format!("    {} --> {}{label}", name(from), name(to)));
+            }
+        }
+    }
+    lines.extend(finals.into_iter().map(|f| format!("    {} --> [*]", name(f))));
+    Some(lines)
+}
+
+/// An object's members in the order ECMAScript lists an object's keys: those
+/// that are array indices ascending, then the rest as written. The reference
+/// parser reads the body with `JSON.parse`, so this is the order it draws the
+/// states in.
+fn listed(m: &[(String, Value)]) -> Vec<&(String, Value)> {
+    let index = |k: &str| {
+        let canonical = k == "0" || (!k.starts_with('0') && k.bytes().all(|b| b.is_ascii_digit()));
+        k.parse::<u32>().ok().filter(|n| canonical && *n < u32::MAX)
+    };
+    let mut out: Vec<&(String, Value)> = m.iter().filter(|(k, _)| index(k).is_some()).collect();
+    out.sort_by_key(|(k, _)| index(k));
+    out.extend(m.iter().filter(|(k, _)| index(k).is_none()));
+    out
+}
+
+/// An id Mermaid takes as it is written: `[A-Za-z_][A-Za-z0-9_]*`.
+fn mermaid_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `s` on one line, each run of line breaks one space: a line ending in a
+/// title would start a new Mermaid statement.
+fn one_line(s: &str) -> String {
+    let mut out = String::new();
+    let mut broke = false;
+    for c in s.chars() {
+        let breaks = matches!(c, '\r' | '\n');
+        if !breaks {
+            out.push(c);
+        } else if !broke {
+            out.push(' ');
+        }
+        broke = breaks;
+    }
+    out
+}
+
+/// §2.6: what an edge is labelled with — the variables an object guard reads,
+/// sorted by name; the id of a reference; a sentence as it is written;
+/// nothing where there is no guard.
+fn edge_label(guard: Option<&Value>) -> String {
+    match guard {
+        Some(Value::String(reference)) if is_ref(reference) => reference[reference.find('#').map_or(0, |h| h + 1)..].to_string(),
+        Some(Value::String(sentence)) => sentence.clone(),
+        Some(schema) => {
+            let mut reads = Vec::new();
+            reads_of(schema, &mut reads);
+            reads.sort_by(|a, b| cmp_utf16(a, b));
+            reads.dedup();
+            reads.join(", ")
+        }
+        None => String::new(),
+    }
+}
+
+/// The variables a guard reads (§2.3): the keys of `properties` and the names
+/// in `required`, at its top level and in every `anyOf` / `oneOf` branch.
+fn reads_of(schema: &Value, out: &mut Vec<String>) {
+    if let Some(Value::Object(properties)) = schema.get("properties") {
+        out.extend(properties.iter().map(|(k, _)| k.clone()));
+    }
+    for k in ["required", "anyOf", "oneOf"] {
+        if let Some(Value::Array(items)) = schema.get(k) {
+            for item in items {
+                match item {
+                    Value::String(name) => out.push(name.clone()),
+                    branch => reads_of(branch, out),
+                }
+            }
         }
     }
 }

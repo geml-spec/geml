@@ -63,5 +63,14 @@
     "name": "a raw body is opaque, so its ``` lines pair with nothing outside it",
     "geml": "==== code {#ex}\n```\n====\n\n=== note {#a}\nhi\n===\n",
     "want": "block:code block:note"
-  }
+  },
+  {"name":"a closing run may be followed by spaces and tabs","geml":"=== code\nbody\n=== \t \n\n=== note {#a}\nhi\n===\n","want":"block:code block:note","diagnostics":[]},
+  {"name":"a closing run followed by a no-break space closes nothing","geml":"=== code\nbody\n===\u00a0\n\n=== note {#a}\nhi\n===\n","want":"block:code","diagnostics":[]},
+  {"name":"a closing run followed by an ideographic space, a form feed or U+FEFF closes nothing","geml":"==== code\nbody\n====\u3000\n====\f\n====\ufeff\n====\n\n=== note {#a}\nhi\n===\n","want":"block:code block:note","diagnostics":[]},
+  {"name":"a ``` line in one raw body pairs with none in another: the blocks between stay blocks","geml":"=== code {#a}\n```\n===\n\n=== note {#n}\nvisible\n===\n\n=== code {#b}\n```\n===\n","want":"block:code block:note block:code","blocks":"code#a(\"```\") note#n[p(\"visible\")] code#b(\"```\")"},
+  {"name":"a ``` line in a flow body does not reach out of it: one after the block is unmatched (§3.1, per body)","geml":"=== note {#n}\n```\n===\n\n=== note {#m}\nvisible\n===\n\n```\n","want":"block:note block:note \"```\"","blocks":"note#n[p(\"```\")] note#m[p(\"visible\")] p(\"```\")"},
+  {"name":"a ``` pair opened before a fence line shields it, whatever the lines after it hold","geml":"```\n=== code {#a}\n```\n===\n\n=== note {#n}\nvisible\n===\n","want":"code(\"\\n=== code {#a}\\n\") \"\\n===\" block:note","blocks":"p(code(\"\\n=== code {#a}\\n\") \"\\n===\") note#n[p(\"visible\")]"},
+  {"name":"an opening ``` line may carry an info string; a run with text after it closes nothing","geml":"```js\n=== note {#a}\nhi\n===\n``` x\n```\n\n=== note {#b}\nyo\n===\n","want":"code(\"js\\n=== note {#a}\\nhi\\n===\\n\") \" x\\n```\" block:note","blocks":"p(code(\"js\\n=== note {#a}\\nhi\\n===\\n\") \" x\\n```\") note#b[p(\"yo\")]"},
+  {"name":"a closing run is at least as long as the opening one: a shorter run closes nothing","geml":"````\n=== note {#a}\nhi\n===\n```\n\n=== note {#b}\nyo\n===\n","want":"\"````\" block:note \"```\" block:note","blocks":"p(\"````\") note#a[p(\"hi\")] p(\"```\") note#b[p(\"yo\")]"},
+  {"name":"a longer run closes a shorter one, and indentation on either line does not matter","geml":"      ```\n=== note {#a}\nhi\n===\n\t`````\n\n=== note {#b}\nyo\n===\n","want":"\"      ```\\n=== note {#a}\\nhi\\n===\\n\\t`````\" block:note","blocks":"p(\"      ```\\n=== note {#a}\\nhi\\n===\\n\\t`````\") note#b[p(\"yo\")]"}
 ]

@@ -199,5 +199,81 @@
     "diagnostics": [
       "inexact-number:warning"
     ]
+  },
+  {
+    "name": "data: csv reads each row after its header as a record, every value a string; blank lines are ignored (§3.2)",
+    "geml": "=== data {#t format=csv}\nid, qty, note\na, 12, *x*\n\nb, , true\n===\n",
+    "want": "data([{\"id\":\"a\",\"note\":\"*x*\",\"qty\":\"12\"},{\"id\":\"b\",\"note\":\"true\",\"qty\":\"\"}])",
+    "diagnostics": []
+  },
+  {
+    "name": "data: tsv splits on a tab and on nothing else",
+    "geml": "=== data {#t format=tsv}\nk\tv\na, b\t1 2\n===\n",
+    "want": "data([{\"k\":\"a, b\",\"v\":\"1 2\"}])",
+    "diagnostics": []
+  },
+  {
+    "name": "data: csv splits on the comma and on nothing else, so a quoted comma splits too",
+    "geml": "=== data {#t format=csv}\na,b,c\n\"x, y\",1\n===\n",
+    "want": "data([{\"a\":\"\\\"x\",\"b\":\"y\\\"\",\"c\":\"1\"}])",
+    "diagnostics": []
+  },
+  {
+    "name": "data: a csv body with only a header, or with no row at all, is the empty sequence",
+    "geml": "=== data {#h format=csv}\na,b\n===\n\n=== data {#e format=csv}\n===\n",
+    "want": "data([]) data([])",
+    "diagnostics": []
+  },
+  {
+    "name": "data: a csv header that names two columns alike is data-parse — a map holds a key once",
+    "geml": "=== data {#t format=csv}\na,b,a\n1,2,3\n===\n",
+    "want": "block:data",
+    "diagnostics": [
+      "data-parse:error"
+    ]
+  },
+  {
+    "name": "data: each csv row that is not as wide as its header is data-parse; nothing is padded or cut",
+    "geml": "=== data {#t format=csv}\na,b\n1\n1,2\n1,2,3\n===\n",
+    "want": "block:data",
+    "diagnostics": [
+      "data-parse:error",
+      "data-parse:error"
+    ]
+  },
+  {
+    "name": "data: csv cells are values — no markup, reference or number in them is read",
+    "geml": "=== data {#t format=csv}\nk,v\n[[#nope]],007\n**b**,1e3\n===\n",
+    "want": "data([{\"k\":\"[[#nope]]\",\"v\":\"007\"},{\"k\":\"**b**\",\"v\":\"1e3\"}])",
+    "diagnostics": []
+  },
+  {
+    "name": "data: a csv header's cells are keys like any other — an empty one, and ones that spell an index",
+    "geml": "=== data {#t format=csv}\n,2024,10\nx,1,2\n===\n",
+    "want": "data([{\"\":\"x\",\"10\":\"2\",\"2024\":\"1\"}])",
+    "diagnostics": []
+  },
+  {
+    "name": "data: `header=` and `delim=` are a table's attributes — a data block's csv reading takes neither",
+    "geml": "=== data {#t format=csv header=false delim=\";\"}\na;b,c\n1;2,3\n===\n",
+    "want": "data([{\"a;b\":\"1;2\",\"c\":\"3\"}])",
+    "diagnostics": [
+      "unknown-attribute:warning",
+      "unknown-attribute:warning"
+    ]
+  },
+  {
+    "name": "a body its engine rejected is reported once: a coordinate and a chart that read the block add nothing",
+    "geml": "=== data {#d format=json}\n{bad\n===\n\nSee [[#d[\"a\"]]].\n\n=== diagram {format=geml-chart type=bar data=#d x=a y=b}\n===\n",
+    "want": "block:data \"See \" ref(\"#d[\\\"a\\\"]\") \".\" block:diagram",
+    "diagnostics": [
+      "data-parse:error"
+    ]
+  },
+  {
+    "name": "`null` in a column a chart reads is an empty cell, as it is for a view (§6.1)",
+    "geml": "=== data {#d format=json}\n[{\"a\":\"x\",\"b\":null},{\"a\":\"y\",\"b\":2}]\n===\n\n=== diagram {#c format=geml-chart type=bar data=#d x=a y=b}\n===\n",
+    "want": "data([{\"a\":\"x\",\"b\":null},{\"a\":\"y\",\"b\":2}]) block:diagram",
+    "diagnostics": []
   }
 ]

@@ -20,8 +20,36 @@ SERVER_INFO.version = parserPkg.version;
 const TOOLS = toolsFor(inlineHost());
 const tools = () => TOOLS;
 
+// The request body as text, or `null` once it runs past `max` bytes — at which
+// point the rest is cancelled, not read.
+async function readBounded(request, max) {
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { bytes.set(c, at); at += c.byteLength; }
+  return new TextDecoder().decode(bytes);
+}
+
 const DEFAULT_ORIGINS = "http://localhost:*,http://127.0.0.1:*";
 const DEFAULT_MAX_BODY = 2 * 1024 * 1024;
+// A result may be a few times its request and no more. A write answers with
+// the whole document, so the cap has to clear the request cap; what it stops
+// is a read that multiplies — a 1.76 MB document's JSON model is 112 MB, and
+// an isolate holds 128.
+const DEFAULT_MAX_RESULT = 4 * DEFAULT_MAX_BODY;
 const README = "https://github.com/geml-spec/geml/tree/main/integrations/geml-mcp-worker";
 
 export default {
@@ -120,12 +148,15 @@ export async function handle(request, env) {
     return new Response("method not allowed\n", { status: 405, headers: { allow: "POST, OPTIONS", "content-type": "text/plain", ...extra } });
   }
 
-  // Body size, by declaration first and by measurement after.
+  // Body size, by declaration first and by counting after. Counted as it is
+  // read: a chunked body declares no length, and `request.text()` buffered
+  // every byte of one — sixty-four times the cap, measured — before the size
+  // could be looked at.
   const max = Number(env?.MAX_BODY_BYTES ?? DEFAULT_MAX_BODY);
   const declared = Number(request.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > max) return rpcError(null, -32600, `request body exceeds ${max} bytes`, 413, extra);
-  const text = await request.text();
-  if (new TextEncoder().encode(text).byteLength > max) return rpcError(null, -32600, `request body exceeds ${max} bytes`, 413, extra);
+  const text = await readBounded(request, max);
+  if (text === null) return rpcError(null, -32600, `request body exceeds ${max} bytes`, 413, extra);
 
   let msg;
   try { msg = JSON.parse(text); } catch { return rpcError(null, -32700, "parse error: the body is not JSON", 400, extra); }
@@ -158,5 +189,18 @@ export async function handle(request, env) {
 
   const d = dispatch(msg, tools);
   if (!d.reply) return new Response(null, { status: 202, headers: extra });
-  return json(d.reply, d.status, extra);
+  const body = JSON.stringify(d.reply);
+  const maxResult = Number(env?.MAX_RESULT_BYTES ?? DEFAULT_MAX_RESULT);
+  // A string's length never exceeds its UTF-8 size, and three times it never
+  // falls short: only a result between the two is measured.
+  const over = body.length > maxResult || (body.length * 3 > maxResult && new TextEncoder().encode(body).byteLength > maxResult);
+  if (over) {
+    const said = `the result is larger than this server returns (${maxResult} bytes): read one block with geml_get — geml_list gives the addresses — or run a local server (\`geml mcp\`) for a document this size`;
+    // A tool's result that is too large is that tool's error, in the shape a
+    // client shows the model; anything else is a JSON-RPC error.
+    return msg.method === "tools/call"
+      ? json({ jsonrpc: "2.0", id: msg.id ?? null, result: { content: [{ type: "text", text: `error: ${said}` }], isError: true } }, 200, extra)
+      : rpcError(msg.id ?? null, -32603, said, 200, extra);
+  }
+  return new Response(body, { status: d.status, headers: { "content-type": "application/json", ...extra } });
 }

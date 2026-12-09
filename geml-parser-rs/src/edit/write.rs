@@ -364,8 +364,10 @@ pub fn normalize_block_id(block_src: &str, new_id: &str) -> String {
 /// The lines between a block's fences (or after a heading), for the raw and
 /// data bodies `rename` must not rewrite.
 pub fn body_range(lines: &[&str], span: Span) -> Span {
-    let Some(open) = parse_fence_open(strip_eol(lines.get(span.start).copied().unwrap_or(""))) else {
-        return Span { start: span.start + 1, end: span.end };
+    // The head as the scanner reads it: folded over several lines, it is still one head (§4).
+    let (head, used) = super::get::folded_head(lines, span.start);
+    let Some(open) = parse_fence_open(&head) else {
+        return Span { start: span.start + used, end: span.end };
     };
     let last = trim_space_tab_end(strip_eol(lines.get(span.end.wrapping_sub(1)).copied().unwrap_or("")));
     let plain = !last.is_empty() && last.chars().all(|c| c == '=') && last.len() == open.len;
@@ -373,7 +375,7 @@ pub fn body_range(lines: &[&str], span: Span) -> Span {
         (Some(id), Some(l)) => nfd(id) == nfd(&l),
         _ => false,
     };
-    Span { start: span.start + 1, end: if plain || labeled { span.end - 1 } else { span.end } }
+    Span { start: span.start + used, end: if plain || labeled { span.end - 1 } else { span.end } }
 }
 
 /// Whether a line declares an id in a trailing `{…}`.

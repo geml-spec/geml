@@ -107,16 +107,25 @@ jobs:
         with:
           name: site-files
 
+      # The archive comes from the job that ran `npm ci`, and this checkout
+      # holds the deploy key. So only the paths the build job packs are taken
+      # out of it — never a `.git/hooks/pre-commit` or a `.git/config` that an
+      # install script slipped in beside them — and none of them as a link.
       - name: Lay the files over the site
         if: steps.key.outputs.ok == 'true'
         run: |
           rm -rf site/public/playground/fonts site/public/playground/codemap site/public/logo
-          tar -xzf site-files.tgz -C site
+          tar -xzf site-files.tgz -C site public/playground/playground.js public/playground/fonts public/playground/codemap public/logo public/favicon.ico
+          if [ -n "$(find site/public/playground/playground.js site/public/playground/fonts site/public/playground/codemap site/public/logo site/public/favicon.ico -type l -print -quit)" ]; then
+            echo "::error::the site archive holds a symbolic link"; exit 1
+          fi
 
       - name: Commit and push to the site
         if: steps.key.outputs.ok == 'true'
         working-directory: site
         run: |
+          # No hook of this checkout runs with the deploy key in reach.
+          git config core.hooksPath /dev/null
           git add -A
           if git diff --cached --quiet; then echo "the site is already up to date"; exit 0; fi
           git config user.name "github-actions[bot]"

@@ -70,6 +70,11 @@ pub fn severity_of(code: &str) -> Severity {
 #[derive(Default, Debug)]
 pub struct Diags {
     pub list: Vec<Diagnostic>,
+    /// The GEML documents a Markdown wikilink names with no fragment
+    /// (`[[notes.geml]]`), each with its line. Such a wikilink is text, so no
+    /// node carries the name; the document must still be there (§5.2), and
+    /// the resolver checks these once it has a host to ask.
+    pub named: Vec<(String, usize)>,
 }
 
 impl Diags {

@@ -27,7 +27,7 @@ import {
   type Document, type Block, type Diagnostic, type Value, type Span, type UnitPart,
   CHAIN_DEPTH, EMBED_TOTAL_CAP, FENCE_OPEN,
   parse, blockSpans, sliceUnit, addressedUnits, relJoinPath, relDirPath,
-  closeFenceLine, findBlockSite, isCloseFence, narrowToHead, newlineOf,
+  closeFenceLine, findBlockSite, foldedHead, isCloseFence, narrowToHead, newlineOf,
   labeledClose, narrowToIntro, reLit, sectionEndIndex, splitLines, stripEol, toLf, toNewline, trimSpaceTabEnd,
   nameKey, resolveTarget, selectEmbed, vocabularyOf, isMarkdownPath, type WalkOptions,
   type FormatReader, readDataSource, sourceFormat, stepsText } from "./geml.js";
@@ -1163,8 +1163,12 @@ export function replace(source: string, file: string, oldText: string, newText: 
   // to it, which is precisely what `rename` exists to do properly.
   const before = parse(source, { ...ctx.docOpts(file) });
   const after = parse(updated, { ...ctx.docOpts(file), self: selfOf(file) });
-  const goneIds = before.ids.filter((x) => !new Set(after.ids).has(x));
-  const newIds = after.ids.filter((x) => !new Set(before.ids).has(x));
+  // The two sets are built once: built inside the filter, each id rebuilt a set
+  // of every id, and a document of twenty thousand blocks took half a minute.
+  const idsAfter = new Set(after.ids);
+  const idsBefore = new Set(before.ids);
+  const goneIds = before.ids.filter((x) => !idsAfter.has(x));
+  const newIds = after.ids.filter((x) => !idsBefore.has(x));
   if (goneIds.length && newIds.length) {
     fail(`that would rename \`#${goneIds[0]}\` to \`#${newIds[0]}\` — an id is not text: use \`geml rename ${where} '#${goneIds[0]}' '#${newIds[0]}'\`, which fixes every reference too. Nothing written`, 2, "bad-content");
   }
@@ -1219,7 +1223,7 @@ function extractBlock(content: Extract<Content, { kind: "file" }>, targetId: str
       ` — \`--in F\` takes the block of that id FROM F; to write F's text as the content, use \`--in - < ${fragFile}\``), 1, "no-such-unit");
   }
   const lines = splitLines(text);
-  if (part === "head") return lines.slice(span!.start, span!.start + 1).join("");
+  if (part === "head") return lines.slice(span!.start, span!.start + foldedHead(lines, span!.start).consumed).join("");
   if (part === "body") { const b = bodyRange(text, span!); return lines.slice(b.start, b.end).join(""); }
   return lines.slice(span!.start, span!.end).join("");
 }
@@ -1617,12 +1621,14 @@ function setMeta(
   const lines = splitLines(source);
   const closeLine = closeFenceLine(lines, unit!.span);
   const bodyEnd = closeLine !== null ? unit!.span.end - 1 : unit!.span.end;
-  const bodyLines = lines.slice(unit!.span.start + 1, bodyEnd).map((l) => toLf(l).replace(/\n$/, ""));
+  // The body starts after the head, however many lines the head is folded over (§4).
+  const bodyStart = unit!.span.start + foldedHead(lines, unit!.span.start).consumed;
+  const bodyLines = lines.slice(bodyStart, bodyEnd).map((l) => toLf(l).replace(/\n$/, ""));
 
   const plan = planMetaWrite(key, value, bodyLines);
   if (!plan.ok) fail(`\`${rawSel.trim()}\`: ${plan.why}`, 1, "bad-address");
 
-  let head = lines[unit!.span.start] ?? "";
+  let head = lines.slice(unit!.span.start, bodyStart).join("");
   if (head !== "" && !/(\r\n|\r|\n)$/.test(head)) head += "\n";
   // Every line carries its own terminator: `join("\n")` would collapse a body
   // whose last line is empty — ["a", ""] is `a\n\n` in the file and joins back
@@ -1741,7 +1747,9 @@ function rewriteBody(source: string, file: string, unit: Unit, rawSel: string, p
   const lines = splitLines(source);
   const closeLine = closeFenceLine(lines, unit.span);
   const bodyEnd = closeLine !== null ? unit.span.end - 1 : unit.span.end;
-  const bodyLines = lines.slice(unit.span.start + 1, bodyEnd).map((l) => toLf(l).replace(/\n$/, ""));
+  // The body starts after the head, however many lines the head is folded over (§4).
+  const bodyStart = unit.span.start + foldedHead(lines, unit.span.start).consumed;
+  const bodyLines = lines.slice(bodyStart, bodyEnd).map((l) => toLf(l).replace(/\n$/, ""));
   const planned = plan(bodyLines);
   if (!planned.ok && planned.broken) {
     const line = unit.span.start + 1;
@@ -1753,7 +1761,7 @@ function rewriteBody(source: string, file: string, unit: Unit, rawSel: string, p
     return source;
   }
 
-  let head = lines[unit.span.start] ?? "";
+  let head = lines.slice(unit.span.start, bodyStart).join("");
   if (head !== "" && !/(\r\n|\r|\n)$/.test(head)) head += "\n";
   // Every line carries its own terminator: `join("\n")` would collapse a body
   // whose last line is empty — ["a", ""] is `a\n\n` in the file and joins back
@@ -2087,15 +2095,17 @@ function rewriteId(source: string, oldId: string, newId: string, file: string, c
 // unterminated block whose span already runs to end-of-scope.
 function bodyRange(text: string, span: Span): Span {
   const lines = splitLines(text);
-  const open = FENCE_OPEN.exec(stripEol(lines[span.start] ?? ""));
+  // The head as the scanners read it: folded over several lines, it is still one head (§4).
+  const head = foldedHead(lines, span.start);
+  const open = FENCE_OPEN.exec(head.line);
   if (open) {
     const lastText = trimSpaceTabEnd(stripEol(lines[span.end - 1] ?? ""));
     const bid = open[3] ? parseAttrs(open[3]).id : undefined;
     const labeled = bid !== undefined && labeledClose(bid).test(lastText);
     const closed = isCloseFence(lastText, open[1]!.length) || labeled;
-    return { start: span.start + 1, end: closed ? span.end - 1 : span.end };
+    return { start: span.start + head.consumed, end: closed ? span.end - 1 : span.end };
   }
-  return { start: span.start + 1, end: span.end };
+  return { start: span.start + head.consumed, end: span.end };
 }
 
 // The shape of default-mode stdin content, section-aware: a heading OWNS its

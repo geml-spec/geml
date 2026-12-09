@@ -153,6 +153,8 @@ fn collect(items: &[Item], container_end: usize, out: &mut Vec<Unit>) {
                 u.id = b.id.clone();
                 u.classes = b.classes.clone();
                 u.attrs = b.attrs.clone();
+                // A head folded over several lines (§4) is all of them.
+                u.head = b.body_start.saturating_sub(b.line).max(1);
                 if flow {
                     u.body = Some(Span { start: b.body_start - 1, end: b.body_end - 1 });
                 }

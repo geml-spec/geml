@@ -92,17 +92,14 @@ fn references_and_projections() {
 #[test]
 fn fenced_code_spans() {
     edit(r#"{"name":"alone","geml":"``\nlet x = 1;\n``\n","op":{"verb":"to","to":"md"}}"#, r#"{"output":"```\nlet x = 1;\n```\n"}"#);
-    edit(
-        r#"{"name":"followed by text on its line","geml":"``\nlet x = 1;\n`` tail\n","op":{"verb":"to","to":"md"}}"#,
-        r#"{"output":"`\nlet x = 1;\n` tail\n"}"#,
-    );
+    edit(r#"{"name":"followed by text on its line","geml":"``\nlet x = 1;\n`` tail\n","op":{"verb":"to","to":"md"}}"#, r#"{"output":"` let x = 1; ` tail\n"}"#);
     edit(
         r#"{"name":"followed by a new line","geml":"``\nlet x = 1;\n``\nmore\n","op":{"verb":"to","to":"md"}}"#,
         r#"{"output":"```\nlet x = 1;\n```\nmore\n"}"#,
     );
-    edit(r#"{"name":"followed by emphasis","geml":"``\nlet x = 1;\n``*em*\n","op":{"verb":"to","to":"md"}}"#, r#"{"output":"`\nlet x = 1;\n`*em*\n"}"#);
+    edit(r#"{"name":"followed by emphasis","geml":"``\nlet x = 1;\n``*em*\n","op":{"verb":"to","to":"md"}}"#, r#"{"output":"` let x = 1; `*em*\n"}"#);
     edit(r#"{"name":"holding backticks","geml":"````\na ``` b\n````\n","op":{"verb":"to","to":"md"}}"#, r#"{"output":"````\na ``` b\n````\n"}"#);
-    edit(r#"{"name":"not at a line start","geml":"lead ``\nx\n``\n","op":{"verb":"to","to":"md"}}"#, r#"{"output":"lead `\nx\n`\n"}"#);
+    edit(r#"{"name":"not at a line start","geml":"lead ``\nx\n``\n","op":{"verb":"to","to":"md"}}"#, r#"{"output":"lead ` x `\n"}"#);
 }
 
 /// Tables (caption, alignment, summary, computed cells, pipes) and lists (ordered, task, nested, loose, continued).
@@ -358,6 +355,138 @@ fn expansion_bounds() {
     edit(
         r#"{"name":"meta values from json","geml":"=== meta {format=json}\n{\"title\": \"T\", \"tags\": [\"a\", \"b\"], \"who\": {\"n\": 1}, \"none\": null}\n===\n\nBody.\n","op":{"verb":"to","to":"md"}}"#,
         r#"{"output":"Body.\n"}"#,
+    );
+}
+
+/// A `geml-statechart` diagram is a Mermaid `stateDiagram-v2` (its profile,
+/// §2.7): each state by its id, or by an alias where Mermaid cannot write the
+/// id, with its title; the start; each edge with its label (§2.6); the final
+/// states. States stand in the order the reference lists them.
+#[test]
+fn statecharts_draw_as_mermaid() {
+    edit(
+        r#"{"name":"a plain chart","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"draft\", \"states\": {\"draft\": {}, \"review\": {}, \"done\": {}}, \"transitions\": [{\"from\": \"draft\", \"to\": \"review\"}, {\"from\": \"review\", \"to\": \"done\"}, {\"from\": \"review\", \"to\": \"draft\"}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    [*] --> draft\n    draft --> review\n    review --> done\n    review --> draft\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"titles, and a final state","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"unpaid\", \"states\": {\"unpaid\": {\"title\": \"Awaiting payment\"}, \"paid\": {\"title\": \"paid\"}, \"shipped\": {\"title\": \"Shipped\", \"final\": true}, \"cancelled\": {\"final\": true, \"description\": \"gone\"}}, \"transitions\": [{\"from\": \"unpaid\", \"to\": \"paid\"}, {\"from\": \"paid\", \"to\": \"shipped\"}, {\"from\": \"unpaid\", \"to\": \"cancelled\"}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    state \"Awaiting payment\" as unpaid\n    state \"Shipped\" as shipped\n    [*] --> unpaid\n    unpaid --> paid\n    paid --> shipped\n    unpaid --> cancelled\n    shipped --> [*]\n    cancelled --> [*]\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"ids Mermaid cannot write, beside states named s0 and s1","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a-b\", \"states\": {\"a-b\": {}, \"s0\": {}, \"9z\": {\"title\": \"Nine\"}, \"s1\": {\"final\": true}, \"s3\": {}, \"x-y\": {\"final\": true}, \"\u65e5\u672c\": {}}, \"transitions\": [{\"from\": \"a-b\", \"to\": \"s0\"}, {\"from\": \"s0\", \"to\": \"9z\"}, {\"from\": \"9z\", \"to\": \"s1\"}, {\"from\": \"s0\", \"to\": \"s3\"}, {\"from\": \"s3\", \"to\": \"x-y\"}, {\"from\": \"a-b\", \"to\": \"\u65e5\u672c\"}, {\"from\": \"\u65e5\u672c\", \"to\": \"x-y\"}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    state \"a-b\" as s2\n    state \"Nine\" as s4\n    state \"x-y\" as s5\n    state \"\u65e5\u672c\" as s6\n    [*] --> s2\n    s2 --> s0\n    s0 --> s4\n    s4 --> s1\n    s0 --> s3\n    s3 --> s5\n    s2 --> s6\n    s6 --> s5\n    s1 --> [*]\n    s5 --> [*]\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"a schema guard, a sentence guard and no guard","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"draft\", \"states\": {\"draft\": {}, \"published\": {\"final\": true}}, \"vars\": {\"reviewed\": {\"default\": false}, \"approvals\": {\"default\": 0}, \"Zed\": {\"default\": \"\"}}, \"transitions\": [{\"from\": \"draft\", \"to\": \"published\", \"guard\": {\"properties\": {\"reviewed\": {\"const\": true}, \"approvals\": {\"enum\": [2, 3]}}, \"anyOf\": [{\"required\": [\"Zed\"]}, {\"properties\": {\"approvals\": {\"type\": \"integer\"}}}]}}, {\"from\": \"draft\", \"to\": \"published\", \"guard\": \"the editor says so\"}, {\"from\": \"draft\", \"to\": \"draft\"}, {\"from\": \"draft\", \"to\": \"draft\", \"guard\": {}}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    [*] --> draft\n    draft --> published : Zed, approvals, reviewed\n    draft --> published : the editor says so\n    draft --> draft\n    draft --> draft\n    published --> [*]\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"a sentence with a hash, a colon and a line break","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {\"final\": true}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\", \"guard\": \"  issue 12: closed\\r\\nor waived #3 \"}, {\"from\": \"a\", \"to\": \"b\", \"guard\": \" :#\\n \"}, {\"from\": \"a\", \"to\": \"b\", \"guard\": \"a.md#x and `code`\"}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    [*] --> a\n    a --> b : issue 12  closed  or waived  3\n    a --> b\n    a --> b : a.md x and `code`\n    b --> [*]\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"several transitions between one pair","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {}}, \"vars\": {\"n\": {\"default\": 0}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\"}, {\"from\": \"a\", \"to\": \"b\", \"guard\": \"second\"}, {\"from\": \"a\", \"to\": \"b\", \"guard\": {\"required\": [\"n\"]}, \"actions\": [{\"reset\": [\"n\"]}, \"notify\"]}, {\"from\": \"b\", \"to\": \"a\"}, {\"from\": \"b\", \"to\": \"a\", \"weight\": 2}, {\"from\": \"a\", \"to\": \"a\"}, {\"from\": \"a\", \"to\": \"a\", \"guard\": \"again\"}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    [*] --> a\n    a --> b\n    a --> b : second\n    a --> b : n\n    b --> a\n    b --> a\n    a --> a\n    a --> a : again\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"a title with a quote and with line breaks","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {\"title\": \"say \\\"hi\\\" 'now'\"}, \"b\": {\"title\": \"line one\\nline two\\r\\n\\r\\nline three\\rend\", \"final\": true}, \"c-d\": {\"title\": \"\\\"\\n\\\"\"}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\"}, {\"from\": \"a\", \"to\": \"c-d\"}, {\"from\": \"c-d\", \"to\": \"b\"}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    state \"say 'hi' 'now'\" as a\n    state \"line one line two line three end\" as b\n    state \"' '\" as s0\n    [*] --> a\n    a --> b\n    a --> s0\n    s0 --> b\n    b --> [*]\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"states with integer names are listed first, in numeric order","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"start\", \"states\": {\"start\": {}, \"10\": {}, \"9\": {\"title\": \"nine\"}, \"s2\": {}, \"0\": {}, \"007\": {}, \"4294967295\": {}, \"4294967294\": {\"final\": true}}, \"transitions\": [{\"from\": \"start\", \"to\": \"10\"}, {\"from\": \"10\", \"to\": \"9\"}, {\"from\": \"9\", \"to\": \"s2\"}, {\"from\": \"s2\", \"to\": \"0\"}, {\"from\": \"0\", \"to\": \"007\"}, {\"from\": \"007\", \"to\": \"4294967295\"}, {\"from\": \"4294967295\", \"to\": \"4294967294\"}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    state \"0\" as s0\n    state \"nine\" as s1\n    state \"10\" as s3\n    state \"4294967294\" as s4\n    state \"007\" as s5\n    state \"4294967295\" as s6\n    [*] --> start\n    start --> s3\n    s3 --> s1\n    s1 --> s2\n    s2 --> s0\n    s0 --> s5\n    s5 --> s6\n    s6 --> s4\n    s4 --> [*]\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"many aliases","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"s1\", \"states\": {\"s1\": {}, \"a-1\": {}, \"s0\": {}, \"a-2\": {}, \"s2\": {}, \"a-3\": {}, \"s4\": {}, \"a-4\": {}, \"S3\": {}, \"_\": {}, \"a-5\": {\"final\": true}}, \"transitions\": [{\"from\": \"s1\", \"to\": \"a-1\"}, {\"from\": \"a-1\", \"to\": \"s0\"}, {\"from\": \"s0\", \"to\": \"a-2\"}, {\"from\": \"a-2\", \"to\": \"s2\"}, {\"from\": \"s2\", \"to\": \"a-3\"}, {\"from\": \"a-3\", \"to\": \"s4\"}, {\"from\": \"s4\", \"to\": \"a-4\"}, {\"from\": \"a-4\", \"to\": \"S3\"}, {\"from\": \"S3\", \"to\": \"_\"}, {\"from\": \"_\", \"to\": \"a-5\"}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    state \"a-1\" as s3\n    state \"a-2\" as s5\n    state \"a-3\" as s6\n    state \"a-4\" as s7\n    state \"a-5\" as s8\n    [*] --> s1\n    s1 --> s3\n    s3 --> s0\n    s0 --> s5\n    s5 --> s2\n    s2 --> s6\n    s6 --> s4\n    s4 --> s7\n    s7 --> S3\n    S3 --> _\n    _ --> s8\n    s8 --> [*]\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"guard reads through oneOf","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {\"final\": true}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\", \"guard\": {\"oneOf\": [{\"properties\": {\"y\": {}, \"\u00e9\": {}}}, {\"required\": [\"x\", \"Z\", \"_\", \"10\", \"9\"], \"anyOf\": [{\"required\": [\"y\"]}, {\"properties\": {\"x\": {\"type\": \"number\"}}}]}]}}], \"vars\": {\"x\": {\"default\": 1}, \"y\": {\"default\": 1}, \"\u00e9\": {\"default\": 1}, \"Z\": {\"default\": 1}, \"_\": {\"default\": 1}, \"10\": {\"default\": 1}, \"9\": {\"default\": 1}}}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    [*] --> a\n    a --> b : 10, 9, Z, _, x, y, \u00e9\n    b --> [*]\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"unreachable and dead end are warnings","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {\"final\": true}, \"c\": {}, \"d-e\": {\"title\": \"D\"}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\"}, {\"from\": \"c\", \"to\": \"d-e\"}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    state \"D\" as s0\n    [*] --> a\n    a --> b\n    c --> s0\n    b --> [*]\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"guard sentence trims","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {\"final\": true}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\", \"guard\": \"\ufeff\u00a0 x\\ty \u2028\"}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    [*] --> a\n    a --> b : x\ty\n    b --> [*]\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"title cr only","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {\"title\": \"\\r\"}, \"b\": {\"final\": true, \"title\": \"x\u2028y\u0085z\\tw\"}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\"}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    state \" \" as a\n    state \"x\u2028y\u0085z\tw\" as b\n    [*] --> a\n    a --> b\n    b --> [*]\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"actions fine","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {\"final\": true}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\", \"actions\": [\"notify\", {\"reset\": [\"x\"]}, {\"other\": 1}, 3]}], \"vars\": {\"x\": {\"default\": 1}}}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    [*] --> a\n    a --> b\n    b --> [*]\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"with profile declared","geml":"=== meta\nprofile = \"geml-statechart/v1\"\n===\n\n# Title\n\nText.\n\n=== diagram {#m format=geml-statechart caption=\"Cap\"}\n{\"initial\": \"a\", \"states\": {\"a\": {\"final\": true}}, \"transitions\": []}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"---\nprofile: geml-statechart/v1\n---\n\n# Title\n\nText.\n\n```mermaid\nstateDiagram-v2\n    [*] --> a\n    a --> [*]\n```\n"}"#,
+    );
+    edit(
+        r##"{"name":"a guard that is a reference is labelled with its id, and not followed","geml":"=== data {#g format=json}\n{\"properties\":{\"ok\":{\"const\":true}}}\n===\n\n=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {\"final\": true}}, \"vars\": {\"ok\": {\"default\": false}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\", \"guard\": \"#g\"}]}\n===\n","op":{"verb":"to","to":"md"}}"##,
+        r##"{"output":"```json\n{\"properties\":{\"ok\":{\"const\":true}}}\n```\n\n```mermaid\nstateDiagram-v2\n    [*] --> a\n    a --> b : g\n    b --> [*]\n```\n"}"##,
+    );
+    edit(
+        r##"{"name":"a guard that is a reference to another document is labelled with its id","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {\"final\": true}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\", \"guard\": \"x.geml#h\"}]}\n===\n","op":{"verb":"to","to":"md"}}"##,
+        r##"{"output":"```mermaid\nstateDiagram-v2\n    [*] --> a\n    a --> b : h\n    b --> [*]\n```\n"}"##,
+    );
+}
+
+/// What is not drawn: a definition held in `data=` stands as a descriptor,
+/// and a chart with an error as its body — a body that is no JSON object, a
+/// broken rule of the profile's §3, and a guard that is a reference, since
+/// the reference projects the block alone and resolves nothing.
+#[test]
+fn statecharts_that_are_not_drawn() {
+    edit(
+        r#"{"name":"the definition in a data block","geml":"=== data {#def format=json}\n{\"initial\":\"a\",\"states\":{\"a\":{\"final\":true}},\"transitions\":[]}\n===\n\n=== diagram {#m format=geml-statechart data=#def}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```json\n{\"initial\":\"a\",\"states\":{\"a\":{\"final\":true}},\"transitions\":[]}\n```\n\n```geml-statechart\ndata=#def\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"a body that is not JSON","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {}}, \"transitions\": [}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```json\n{\"initial\": \"a\", \"states\": {\"a\": {}}, \"transitions\": [}\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"a chart with an error","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"nowhere\", \"states\": {\"a\": {}}, \"transitions\": []}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```json\n{\"initial\": \"nowhere\", \"states\": {\"a\": {}}, \"transitions\": []}\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"current= names a state, or the chart has an error","geml":"=== diagram {#m format=geml-statechart current=a caption=\"Now\"}\n{\"initial\": \"a\", \"states\": {\"a\": {\"final\": true}}, \"transitions\": []}\n===\n\n=== diagram {#n format=geml-statechart current=b}\n{\"initial\": \"a\", \"states\": {\"a\": {\"final\": true}}, \"transitions\": []}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```mermaid\nstateDiagram-v2\n    [*] --> a\n    a --> [*]\n```\n\n```json\n{\"initial\": \"a\", \"states\": {\"a\": {\"final\": true}}, \"transitions\": []}\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"an empty chart body and an empty transitions list","geml":"=== diagram {#m format=geml-statechart}\n\n===\n\n=== diagram {#n format=geml-statechart}\n{\"initial\": \"only\", \"states\": {\"only\": {\"title\": \"Only\", \"final\": true}}, \"transitions\": []}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```json\n\n```\n\n```mermaid\nstateDiagram-v2\n    state \"Only\" as only\n    [*] --> only\n    only --> [*]\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"data= and a body","geml":"=== diagram {#m format=geml-statechart data=#d}\n{\"initial\": \"a\", \"states\": {\"a\": {\"final\": true}}, \"transitions\": []}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```geml-statechart\ndata=#d\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"data= empty value","geml":"=== diagram {#m format=geml-statechart data=\"\"}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```geml-statechart\ndata=\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"final with a way out","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {\"final\": true}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\"}, {\"from\": \"b\", \"to\": \"a\"}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```json\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {\"final\": true}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\"}, {\"from\": \"b\", \"to\": \"a\"}]}\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"reset not in vars","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {\"final\": true}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\", \"actions\": [{\"reset\": [\"x\"]}]}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```json\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {\"final\": true}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\", \"actions\": [{\"reset\": [\"x\"]}]}]}\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"state id not a NAME","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b c\": {\"final\": true}}, \"transitions\": [{\"from\": \"a\", \"to\": \"a\"}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```json\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b c\": {\"final\": true}}, \"transitions\": [{\"from\": \"a\", \"to\": \"a\"}]}\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"guard reads undeclared no vars","geml":"=== diagram {#m format=geml-statechart}\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {\"final\": true}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\", \"guard\": {\"properties\": {\"x\": {}}}}]}\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```json\n{\"initial\": \"a\", \"states\": {\"a\": {}, \"b\": {\"final\": true}}, \"transitions\": [{\"from\": \"a\", \"to\": \"b\", \"guard\": {\"properties\": {\"x\": {}}}}]}\n```\n"}"#,
+    );
+    edit(
+        r#"{"name":"body is an array","geml":"=== diagram {#m format=geml-statechart}\n[]\n===\n","op":{"verb":"to","to":"md"}}"#,
+        r#"{"output":"```json\n[]\n```\n"}"#,
     );
 }
 

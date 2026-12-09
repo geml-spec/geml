@@ -9,7 +9,7 @@
 // Revision id = `<YYYYMMDDTHHMMSSZ>-<first 8 hex of the version content hash>`.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { parseAttrs } from "./attrs.js";
 
 // ---------------------------------------------------------------------------
@@ -30,6 +30,22 @@ function bytesOf(lf: string, nl: string): Buffer {
 
 function writeBytes(path: string, lf: string, nl: string): void {
   writeFileSync(path, bytesOf(lf, nl));
+}
+
+// A sidecar is a file beside its document. One that is a symbolic link is
+// refused, read or written: a write through it puts the history — which holds
+// the document's text — wherever the link points, in a place no caller chose.
+// A repository can carry such a link, and a dangling one is the worse case:
+// nothing "exists" there, so the first save would create its target.
+function refuseLinkedSidecar(path: string): void {
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`history: \`${path}\` is a symbolic link; a sidecar is a file beside its document, and nothing is read or written through a link`);
+  }
+}
+
+function writeSidecar(path: string, lf: string, nl: string): void {
+  refuseLinkedSidecar(path);
+  writeBytes(path, lf, nl);
 }
 
 function fullHash(lf: string, nl: string): string {
@@ -485,6 +501,7 @@ interface History {
 }
 
 function parseHistory(path: string): History {
+  refuseLinkedSidecar(path);
   const { lf, nl } = loadBytes(path);
   const lines = lf.split("\n");
   const blocks = locate(lines);
@@ -626,6 +643,7 @@ export function save(o: SaveOpts): { id: string; hash: string } {
   for (const [k, v] of [["summary", o.summary], ["author", o.author]] as const) {
     if (v !== undefined && /[\r\n]/.test(v)) throw new Error(`${k} must be a single line: a newline would end the revision's attribute line and start new lines of the sidecar`);
   }
+  refuseLinkedSidecar(o.historyPath);
   const { lf: working, nl } = loadBytes(o.gemlPath);
   const hash = fullHash(working, nl);
   const stamp = stampUTC(o.at ?? new Date());
@@ -670,7 +688,7 @@ export function save(o: SaveOpts): { id: string; hash: string } {
       shared: [],
     };
   }
-  writeBytes(o.historyPath, renderHistory(h, baseName), nl);
+  writeSidecar(o.historyPath, renderHistory(h, baseName), nl);
   return { id, hash };
 }
 
@@ -754,7 +772,7 @@ export function restore(o: RestoreOpts): string {
     h.current = target;
     const { nl } = loadBytes(o.historyPath);
     writeBytes(o.gemlPath, content, nl);
-    writeBytes(o.historyPath, renderHistory(h, o.gemlPath.replace(/^.*[\\/]/, "")), nl);
+    writeSidecar(o.historyPath, renderHistory(h, o.gemlPath.replace(/^.*[\\/]/, "")), nl);
   }
   return content;
 }
@@ -846,8 +864,22 @@ export function firstChangedContent(
   pick: (fullText: string) => string | undefined,
 ): { id: string; text: string } | undefined {
   const h = parseHistory(historyPath);
-  for (const r of chainFrom(h)) {
-    const text = checkedReconstruct(h, r.id);
+  // One step per revision: each is its newer neighbour with that neighbour's
+  // reverse patch applied, or its own keyframe. Reconstructed one by one from
+  // the nearest keyframe instead, a chain of n revisions applied n²/2 patches
+  // — three thousand unchanged revisions took fifteen seconds to look through.
+  const chain = chainFrom(h);
+  let text: string | undefined;
+  for (let i = 0; i < chain.length; i++) {
+    const r = chain[i]!;
+    const keyframe = h.keyframes.get(r.id);
+    if (keyframe !== undefined) text = keyframe;
+    else if (text === undefined) throw new Error(`history: no keyframe to reconstruct ${r.id}`);
+    else text = applyReverse(text, chain[i - 1]!.ops, h.blobs);
+    // As checkedReconstruct: content handed to a caller matches its recorded hash.
+    if (!hashMatchesRecorded(text, r, h.nl)) {
+      throw new Error(`history: revision ${r.id} does not match its recorded hash — the sidecar was changed by something other than \`geml history\`; run \`geml history verify\``);
+    }
     const b = pick(text);
     if (b !== undefined && b !== currentBlock) return { id: r.id, text };
   }

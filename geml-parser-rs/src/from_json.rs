@@ -159,6 +159,7 @@ fn block(v: &Value) -> R<Block> {
         children: vec![],
         data: vec![],
         value: v.get("value").cloned(),
+        deferred: false,
         table: None,
         line: line(v),
         body_start: 0,

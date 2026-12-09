@@ -8,6 +8,7 @@
 // bundle, which has no modules to import, never meets it.
 
 import { pathToFileURL } from "node:url";
+import { lstatSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { type FormatReader, readerProblems } from "./geml.js";
 
@@ -28,6 +29,18 @@ export async function loadReaders(paths: readonly string[]): Promise<FormatReade
   const problems = readerProblems(out);
   if (problems.length > 0) throw new Error(`--reader: ${problems.join("; ")}`);
   return out;
+}
+
+/**
+ * Whether `--reader` on this command line may be a shell glob's doing rather
+ * than the caller's. A file literally named `--reader` in the working
+ * directory sorts ahead of every other name, so `geml check *` there expands
+ * to `geml check --reader <the next file> …` — and that next file, which the
+ * directory's author chose, would be loaded and run as a module. Such a file
+ * has no other use, so its presence is the whole test.
+ */
+export function readerFlagFromGlob(dir: string = process.cwd()): boolean {
+  return lstatSync(resolvePath(dir, "--reader"), { throwIfNoEntry: false }) !== undefined;
 }
 
 /**

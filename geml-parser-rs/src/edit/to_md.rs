@@ -77,19 +77,53 @@ fn longest_backticks(v: &str) -> usize {
     max
 }
 
-fn code_span(v: &str) -> String {
+fn code_span(raw: &str) -> String {
+    // A line ending inside a code span reads as a space (CommonMark §6.1), and
+    // is written as one: left as a line ending, the next line was still read
+    // for block structure first, and one that opens an HTML block interrupted
+    // the paragraph before the span closed — the span's text, live.
+    let v = &raw.replace("\r\n", " ").replace(['\r', '\n'], " ");
     let fence = "`".repeat(longest_backticks(v) + 1);
-    let padded = v.starts_with('`') || v.ends_with('`') || (v.starts_with(' ') && v.ends_with(' ') && v.chars().any(|c| !c.is_whitespace()));
+    // Asked of the value as written: a line ending at either end already reads
+    // as the one space Markdown strips there, exactly as it did on its own line.
+    let padded = v.starts_with('`') || v.ends_with('`') || (raw.starts_with(' ') && raw.ends_with(' ') && raw.chars().any(|c| !c.is_whitespace()));
     let pad = if padded { " " } else { "" };
     format!("{fence}{pad}{v}{pad}{fence}")
 }
 
+/// TeX between `$` is not HTML, but a renderer without math support reads it
+/// as Markdown: `<` there opens a tag, and `[text](dest)` is a link. An empty
+/// group between `]` and `(` is nothing to TeX and ends that reading.
 fn math_text(v: &str) -> String {
-    v.replace('<', "\\lt ")
+    v.replace('<', "\\lt ").replace("](", "]{}(")
 }
 
+/// A display line that opens with `[` could be read as a link reference
+/// definition (`[x]: dest`), which every `[x]` in the document would then use.
+fn math_line(v: &str) -> String {
+    let t = math_text(v);
+    let lead = t.len() - t.trim_start_matches(' ').len();
+    if lead <= 3 && t[lead..].starts_with('[') {
+        format!("{}{{}}{}", &t[..lead], &t[lead..])
+    } else {
+        t
+    }
+}
+
+/// A destination is written as GEML kept it, but Markdown ends one at a space
+/// or a control character and reads `<` as its bracketed form, so those are
+/// percent-encoded. A tab left as it was ended the destination early, and a
+/// `[text](javascript:…)` written after it became a link of its own.
 fn md_dest(d: &str) -> String {
-    d.replace(' ', "%20").replace('<', "%3C").replace('>', "%3E")
+    let mut out = String::with_capacity(d.len());
+    for c in d.chars() {
+        if c <= ' ' || c == '\u{7f}' || c == '<' || c == '>' {
+            out.push_str(&format!("%{:02X}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn link_dest(href: &Option<String>, doc: &Option<String>, anchor: &Option<String>) -> String {
@@ -178,11 +212,15 @@ fn inline(n: &Inline, ctx: &mut Ctx) -> String {
 }
 
 /// A code span whose delimiters stand alone on their lines projects as a
-/// fenced block, the only faithful Markdown shape for it.
+/// fenced block, the only faithful Markdown shape for it. Both delimiters at
+/// most three spaces in: Markdown reads a line indented four or more as no
+/// fence at all, and the "code" between such a pair was then live Markdown —
+/// an HTML block included. A span that does not fit is an inline code span.
 fn fenced_span(v: &str, before: &str, next: Option<&Inline>) -> bool {
+    let fence_indent = |l: &str| l.len() <= 3 && l.chars().all(|c| c == ' ');
     let opens = v.trim_start_matches([' ', '\t']).starts_with('\n');
-    let closes = v.trim_end_matches([' ', '\t']).ends_with('\n');
-    let line_start = before.rsplit('\n').next().is_some_and(|l| l.trim_matches([' ', '\t']).is_empty());
+    let closes = v.contains('\n') && v.rsplit('\n').next().is_some_and(fence_indent);
+    let line_start = before.rsplit('\n').next().is_some_and(fence_indent);
     let next_ok = match next {
         None => true,
         Some(Inline::Text(t)) => {
@@ -202,10 +240,15 @@ fn code_fence(v: &str) -> String {
 fn seq(ns: &[Inline], ctx: &mut Ctx) -> String {
     let mut out = String::new();
     for (k, n) in ns.iter().enumerate() {
-        let piece = match n {
+        let mut piece = match n {
             Inline::Code(v) if fenced_span(v, &out, ns.get(k + 1)) => code_fence(v),
             _ => inline(n, ctx),
         };
+        // `[^id]` is the one piece that ends in a bare `]`. Text opening with
+        // `(` right after it made the pair a link — `[^1](javascript:…)`.
+        if piece.starts_with('(') && k > 0 && matches!(ns[k - 1], Inline::Footnote(_)) {
+            piece.insert(0, '\\');
+        }
         out.push_str(&piece);
     }
     out
@@ -250,7 +293,7 @@ fn table_to_md(block: &Block, t: &Table, ctx: &mut Ctx) -> String {
     }
     lines.push(format!("| {} |", cols.iter().map(|c| esc_pipe(&esc_text(c))).collect::<Vec<_>>().join(" | ")));
     lines.push(format!("| {} |", (0..cols.len()).map(|i| sep(t.align_of(i))).collect::<Vec<_>>().join(" | ")));
-    let row_md = |cells: &[crate::model::Cell], ctx: &mut Ctx| -> String {
+    let row_md = |cells: &[std::sync::Arc<crate::model::Cell>], ctx: &mut Ctx| -> String {
         let mut out: Vec<String> = cells.iter().take(cols.len()).map(|c| cell_text(c, ctx)).collect();
         out.resize(cols.len(), String::new());
         format!("| {} |", out.join(" | "))
@@ -266,9 +309,9 @@ fn table_to_md(block: &Block, t: &Table, ctx: &mut Ctx) -> String {
 
 fn list_to_md(l: &List, indent: &str, ctx: &mut Ctx) -> String {
     let mut out: Vec<String> = Vec::new();
-    let start = l.start as i64;
+    // As the number it is (see `ser_list`): never through an `i64`.
     for (k, item) in l.items.iter().enumerate() {
-        let marker = if l.ordered { format!("{}. ", start + k as i64) } else { "- ".to_string() };
+        let marker = if l.ordered { format!("{}. ", crate::num::es_string(l.start + k as f64)) } else { "- ".to_string() };
         let task = match item.checked {
             None => "",
             Some(true) => "[x] ",
@@ -293,15 +336,18 @@ fn list_to_md(l: &List, indent: &str, ctx: &mut Ctx) -> String {
 }
 
 fn fence(lang: &str, body: &[String]) -> String {
+    // Every line Markdown will see: a bare CR is a line ending there too, and
+    // a body element that carried one hid a line from the measure below.
+    let body: Vec<String> = body.iter().flat_map(|l| l.replace("\r\n", "\n").replace('\r', "\n").split('\n').map(str::to_string).collect::<Vec<_>>()).collect();
     let mut max = 2;
-    for ln in body {
+    for ln in &body {
         let run = ln.trim().chars().take_while(|c| *c == '`').count();
         max = max.max(run);
     }
     let f = "`".repeat((max + 1).max(3));
     let info: String = lang.chars().filter(|c| !matches!(c, '`' | '\r' | '\n')).collect();
     let mut lines = vec![format!("{f}{info}")];
-    lines.extend(body.iter().cloned());
+    lines.extend(body);
     lines.push(f);
     lines.join("\n")
 }
@@ -338,6 +384,18 @@ fn typed_to_md(b: &Block, ctx: &mut Ctx) -> String {
                 if let Some(v) = &b.value {
                     let body: Vec<String> = match (fmt.as_str(), v) {
                         ("jsonl", Value::Array(a)) => a.iter().map(to_json).collect(),
+                        // A `csv`/`tsv` file's value goes back as delimited
+                        // text: its header, then one line per record.
+                        ("csv" | "tsv", Value::Array(a)) if matches!(a.first(), Some(Value::Object(_))) => {
+                            let sep = crate::table::natural_delimiter(&fmt).to_string();
+                            let header: Vec<&str> = match &a[0] {
+                                Value::Object(m) => m.iter().map(|(k, _)| k.as_str()).collect(),
+                                _ => vec![],
+                            };
+                            let row =
+                                |r: &Value| header.iter().map(|k| r.get(k).and_then(Value::scalar_text).unwrap_or_default()).collect::<Vec<_>>().join(&sep);
+                            std::iter::once(header.join(&sep)).chain(a.iter().map(row)).collect()
+                        }
                         _ => pretty_json(v).split('\n').map(str::to_string).collect(),
                     };
                     ctx.notes
@@ -349,7 +407,7 @@ fn typed_to_md(b: &Block, ctx: &mut Ctx) -> String {
         }
         "math" => {
             let mut lines = vec!["$$".to_string()];
-            lines.extend(raw.iter().map(|l| math_text(l)));
+            lines.extend(raw.iter().map(|l| math_line(l)));
             lines.push("$$".to_string());
             lines.join("\n")
         }
@@ -373,6 +431,23 @@ fn typed_to_md(b: &Block, ctx: &mut Ctx) -> String {
                 ctx.notes.insert("`geml-chart` block(s) cannot render in Markdown; emitted a descriptor".to_string());
                 let desc = ["type", "data", "x", "y", "series"].iter().filter_map(|k| b.attr_text(k).map(|v| format!("{k}={v}"))).collect::<Vec<_>>().join(" ");
                 return fence("geml-chart", &[desc]);
+            }
+            // geml-statechart §2.7: the picture, as the Mermaid GitHub draws;
+            // the attributes stay in the source. A definition held in `data=`
+            // is a reference this projection of one block does not follow: it
+            // stands as a descriptor.
+            if fmt == "geml-statechart" {
+                if let Some(data) = b.attr_text("data") {
+                    ctx.notes.insert("`geml-statechart` block(s) defined in a `data=` block cannot render in Markdown; emitted a descriptor".to_string());
+                    return fence("geml-statechart", &[format!("data={data}")]);
+                }
+                return match crate::check::statechart::mermaid(b) {
+                    Some(lines) => fence("mermaid", &lines),
+                    None => {
+                        ctx.notes.insert("`geml-statechart` block(s) with errors cannot render in Markdown; emitted the body".to_string());
+                        fence("json", raw)
+                    }
+                };
             }
             fence(&fmt, raw)
         }
@@ -827,6 +902,7 @@ fn embed_coordinate(items: &[Item], frag: &str) -> Option<Vec<Item>> {
                 children: vec![],
                 data: vec![],
                 value: None,
+                deferred: false,
                 table: Some(row),
                 ..block.clone()
             };

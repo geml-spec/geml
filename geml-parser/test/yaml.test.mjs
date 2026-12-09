@@ -79,14 +79,17 @@ test("block scalars: literal keeps the newlines, folded turns them into spaces",
   assert.deepEqual(value("s: |-\n  a\n    indented"), { s: "a\n  indented" }, "relative indent is kept");
 });
 
-test("a quoted key may hold the syntax characters, and a bad escape stays literal", () => {
+test("a quoted key may hold the syntax characters, and a double-quoted scalar reads YAML's escapes", () => {
   // The key scanner has to track quotes, or `"a: b": 1` cuts at the wrong colon.
   assert.deepEqual(value('"a: b": 1'), { "a: b": 1 });
   assert.deepEqual(value("'k': 2"), { k: 2 });
   assert.deepEqual(value('"a\\"b": 3'), { 'a"b': 3 }, "an escaped quote does not end the key");
-  // A double-quoted scalar JSON cannot read is kept as its own characters
-  // rather than becoming a diagnostic: the quotes were the author's intent.
-  assert.deepEqual(value('s: "a\\qb"'), { s: "a\\qb" });
+  // YAML's escapes, not JSON's — and an escape YAML does not have is outside
+  // the subset, as is a quote that is never closed or has text after it.
+  assert.deepEqual(value('s: "\\x41\\e\\0\\a\\v\\ \\/\\u00e9\\ud83d\\ude00\\U0001F600\\t"'), { s: "A\x1b\0\x07\x0b /é😀😀\t" });
+  for (const bad of ['s: "a\\qb"', 's: "\\ud800"', 's: "\\uZZZZ"', 's: "\\u12"', 's: "\\U00110000"', 's: "\\', "s: 'x", "s: 'x' y", 's: "x" y', "- 'a'b'"]) {
+    assert.ok("error" in parseYaml(bad.split("\n")), bad);
+  }
 });
 
 test("a sequence ends where the indentation says, and an empty item is null", () => {
@@ -109,7 +112,13 @@ test("every construct outside the subset is refused BY NAME, never guessed at", 
   assert.match(refusal("a: .inf"), /no infinity/, "the value domain here is JSON's");
   assert.match(refusal("a: -.NaN"), /no infinity/);
   assert.match(refusal("a:\n\tb: 1"), /tab/, "YAML forbids tabs in indentation");
-  assert.match(refusal("just a scalar"), /neither a mapping entry/);
+  // A document may be one scalar on one line (§3.2), as a JSON body may be
+  // one value; a second line that is no entry of anything is still refused.
+  assert.deepEqual(value("just a scalar"), "just a scalar");
+  assert.deepEqual(value("42"), 42);
+  assert.deepEqual(value("---\n'quoted'"), "quoted");
+  assert.deepEqual(value("[]"), []);
+  assert.match(refusal("just a scalar\nand a second line"), /neither a mapping entry/);
   assert.match(refusal("a: 1\n  b: 2"), /indented deeper/);
   assert.match(refusal("- 1\n  - 2"), /indented deeper/);
   assert.match(refusal("a: 1\n- 2"), /not part of the document/, "a mapping cannot turn into a sequence");

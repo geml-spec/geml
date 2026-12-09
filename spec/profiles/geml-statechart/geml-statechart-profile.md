@@ -52,7 +52,7 @@ profile = "geml-statechart/v1"
 
 ### 2.2 The definition
 
-The body is a JSON object. At the top level:
+The body is a JSON object, read as a `data` block's JSON body is (GEML §3.2): nested past that section's depth bound it is not one, and is reported as `statechart-body`. At the top level:
 
 | key | required | value |
 |---|---|---|
@@ -78,6 +78,8 @@ Three forms, told apart by JSON type:
 | an object | a JSON Schema over the variables (the subset of §4); the instance is the object "variable name → current value". The program can evaluate it |
 | a string starting with `#`, or of the form `doc.geml#id` | a reference to a `data` block with `format=json` whose value is an object of the kind above; a long guard, or one several transitions share, is written this way |
 | any other string | a sentence. The format does not evaluate it; who does is for the program to define |
+
+A string is of the form `doc.geml#id` when it holds no white space and its first `#` stands after a path ending in `.geml` and before something: `orders.geml#paid` is a reference, `x.geml#h and more` a sentence.
 
 A transition without `guard` is unguarded. Every variable name an object or reference guard reads — the keys of `properties`, the names in `required`, at every level and in every branch — must be in `vars`.
 
@@ -109,7 +111,7 @@ When the transition is taken these variables return to their `default`; every na
 
 ### 2.5 References
 
-In the body, a string value starting with `#`, or of the form `doc.geml#id`, is a reference to a block, its path relative to this document. The format resolves only the references in `guard`; a reference in an attribute is resolved by the program, and the renderer draws it as a link.
+In the body, a string value starting with `#`, or of the form `doc.geml#id`, is a reference to a block, its path relative to this document. The format resolves only the references in `guard`; a reference in an attribute is resolved by the program, and the renderer draws it as a link. A guard that a reference names is checked once, however many transitions name it: what is wrong with it — a reference that does not resolve, a schema outside §4's subset, a variable that is not in `vars` — is reported for the first of those transitions and not again for the others.
 
 ### 2.6 Rendering
 
@@ -123,7 +125,7 @@ In the body, a string value starting with `#`, or of the form `doc.geml#id`, is 
 
 ### 2.7 The Markdown projection
 
-`--to md` projects it to a Mermaid `stateDiagram-v2`, which GitHub draws directly: a state is written by its id, and an id Mermaid cannot take (one with a `-`) by `state "title" as alias`; `[*] -->` points at the start, and a final state `--> [*]`; edge labels are as in §2.6. Attributes do not enter the projection.
+`--to md` projects it to a Mermaid `stateDiagram-v2`, which GitHub draws directly: a state is written by its id, and an id Mermaid cannot take (one with a `-`) by `state "title" as alias`; `[*] -->` points at the start, and a final state `--> [*]`; edge labels are as in §2.6. Attributes do not enter the projection. The projection reads the one block: a guard that is a reference is labelled with the reference's id and not followed, and whether it resolves is `geml check`'s to say (§3).
 
 ### 2.8 The definition in a `data` block
 

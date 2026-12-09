@@ -50,13 +50,24 @@ struct Reader {
     depth: usize,
     /// Each number read: its 0-based line, literal and value.
     numbers: Vec<crate::num::NumberRead>,
+    /// The last position a line was asked for, and that line: every number
+    /// of a body asks, in order, and counting each from the top cost the
+    /// square of the body's length.
+    line_at: std::cell::Cell<(usize, usize)>,
 }
 
 type R<T> = Result<T, EdnError>;
 
 impl Reader {
     fn line(&self, at: usize) -> usize {
-        self.text[..at.min(self.text.len())].iter().filter(|c| **c == '\n').count()
+        let end = at.min(self.text.len());
+        let (from, line) = match self.line_at.get() {
+            (from, line) if from <= end => (from, line),
+            _ => (0, 0),
+        };
+        let line = line + self.text[from..end].iter().filter(|c| **c == '\n').count();
+        self.line_at.set((end, line));
+        line
     }
 
     fn refuse<T>(&self, what: impl Into<String>, at: usize) -> R<T> {
@@ -369,7 +380,7 @@ pub fn parse(text: &str) -> Result<Value, EdnError> {
 
 /// One EDN datum, with each number read — its 0-based line, literal and value.
 pub fn parse_numbers(text: &str) -> Result<(Value, Vec<NumberRead>), EdnError> {
-    let mut r = Reader { text: text.chars().collect(), i: 0, depth: 0, numbers: Vec::new() };
+    let mut r = Reader { text: text.chars().collect(), i: 0, depth: 0, numbers: Vec::new(), line_at: Default::default() };
     let value = r.value()?;
     r.skip()?;
     if r.i < r.text.len() {
@@ -384,6 +395,9 @@ fn wrapped<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
         _ => None,
     }
 }
+
+/// The widest indent a nested map is lined up at.
+const EDN_INDENT: usize = 80;
 
 fn render(v: &Value, indent: &str) -> String {
     if let Some(Value::String(s)) = wrapped(v, WRAP_UUID) {
@@ -407,7 +421,13 @@ fn render(v: &Value, indent: &str) -> String {
                 .iter()
                 .map(|(k, val)| {
                     let key = if k.starts_with(':') { k.clone() } else { quote(k) };
-                    let inner = format!("{pad}{}", " ".repeat(key.chars().count() + 1));
+                    // A nested map lines up under its key, until that would
+                    // start it past column `EDN_INDENT`: from there it keeps
+                    // its parent's indent. Lined up without end, maps nested
+                    // under long keys were written with every key's width
+                    // added again at each level.
+                    let width = key.chars().count() + 1;
+                    let inner = if pad.len() + width <= EDN_INDENT { format!("{pad}{}", " ".repeat(width)) } else { pad.clone() };
                     format!("{pad}{key} {}", render(val, &inner))
                 })
                 .collect();

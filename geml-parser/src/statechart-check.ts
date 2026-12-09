@@ -47,6 +47,18 @@ export function statechartsOf(doc: Document, entry: string, read: (rel: string) 
     docs.set(rel, d);
     return d;
   };
+  // 每份文档的块按 id 建一次索引（同名取文档里靠前的那个，和逐个去找的结果一样）：
+  // n 条转移各带一个 `#g` 守卫时，逐个去找是 n 次整篇扫描。
+  const indexes = new Map<Document, Map<string, B>>();
+  const byId = (d: Document): Map<string, B> => {
+    let ix = indexes.get(d);
+    if (ix === undefined) {
+      ix = new Map();
+      for (const b of blocksOf(d)) if (b.id !== undefined && !ix.has(b.id)) ix.set(b.id, b);
+      indexes.set(d, ix);
+    }
+    return ix;
+  };
   /** `#id` 或 `doc.geml#id` 指向的 `data` 块的值；不是 `data` 块、没有值或找不到都是 undefined。 */
   const valueOf = (ref: string): JsonValue | undefined => {
     const hash = ref.indexOf("#");
@@ -55,7 +67,7 @@ export function statechartsOf(doc: Document, entry: string, read: (rel: string) 
     const id = ref.slice(hash + 1);
     const target = docPart === "" ? doc : load(joinRel(dirOf(entry), docPart));
     if (target === null) return undefined;
-    const b = blocksOf(target).find((x) => x.id === id);
+    const b = byId(target).get(id);
     return b === undefined || b.type !== "data" ? undefined : (b.value as JsonValue | undefined);
   };
 

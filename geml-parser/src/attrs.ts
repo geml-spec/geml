@@ -94,8 +94,11 @@ export function coerce(raw: string): Value {
   }
   if (t === "true") return true;
   if (t === "false") return false;
-  if (/^[+-]?\d+$/.test(t)) return parseInt(t, 10);
-  if (/^[+-]?(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?$/.test(t) && /[.eE]/.test(t)) return parseFloat(t);
+  // A number is finite (§3.2: this value domain has no infinity). Text that
+  // spells one past binary64's range — `1e3080`, four hundred digits — is not
+  // a number: read as Infinity it sorted, summed and compared as one.
+  if (/^[+-]?\d+$/.test(t)) { const n = parseInt(t, 10); return Number.isFinite(n) ? n : t; }
+  if (/^[+-]?(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?$/.test(t) && /[.eE]/.test(t)) { const n = parseFloat(t); return Number.isFinite(n) ? n : t; }
   return t; // bare word -> string
 }
 
@@ -153,5 +156,47 @@ export function parseAttrs(src: string): Attrs {
   }
   const dup = [...written].filter(([, n]) => n > 1).map(([name]) => name);
   if (dup.length > 0) out.dup = dup;
+  return out;
+}
+
+// ── NFD in time linear in the text ──────────────────────────────────────────
+//
+// §4 compares NAMEs after NFD, and a heading's id starts from its NFD text.
+// The platform's `normalize` puts a run of combining marks in canonical order
+// by insertion, so a run of n marks costs n² — an id of forty thousand of them
+// took 1.4 s for one comparison, and nothing bounds an id's length. A run that
+// long is sorted here instead; any other text goes to the platform unchanged.
+
+const LONG_MARK_RUN = /\p{M}{33,}/u;
+
+/** `s.normalize("NFD")`, whatever `s` holds. */
+export function nfd(s: string): string {
+  return LONG_MARK_RUN.test(s) ? nfdSorted(s) : s.normalize("NFD");
+}
+
+// NFD by its definition (UAX #15): each character's canonical decomposition,
+// then every maximal run of non-starters stably sorted by combining class.
+// The classes themselves are not something the platform hands out, so they
+// are read off what `normalize` does to two characters: it swaps `a b` exactly
+// when ccc(a) > ccc(b) > 0. U+0334 (class 1) and U+0345 (class 240) on either
+// side tell a non-starter from a starter.
+function nfdSorted(s: string): string {
+  const cps: string[] = [];
+  for (const ch of s) for (const d of ch.normalize("NFD")) cps.push(d);
+  const swaps = (a: string, b: string): boolean => a !== b && (a + b).normalize("NFD") === b + a;
+  const rank = new Map<string, number>(); // 0: a starter
+  for (const c of cps) if (!rank.has(c)) rank.set(c, swaps(c, "\u0334") || swaps("\u0345", c) ? 1 : 0);
+  const marks = [...rank].filter(([, r]) => r > 0).map(([c]) => c)
+    .sort((a, b) => (swaps(a, b) ? 1 : swaps(b, a) ? -1 : 0));
+  let r = 0;
+  marks.forEach((c, k) => { if (k === 0 || swaps(c, marks[k - 1]!)) r++; rank.set(c, r); });
+  let out = "";
+  for (let i = 0; i < cps.length; ) {
+    if (rank.get(cps[i]!) === 0) { out += cps[i++]; continue; }
+    let j = i;
+    while (j < cps.length && rank.get(cps[j]!) !== 0) j++;
+    out += cps.slice(i, j).sort((a, b) => rank.get(a)! - rank.get(b)!).join("");
+    i = j;
+  }
   return out;
 }

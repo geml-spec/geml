@@ -89,7 +89,10 @@ fn codes(src: &str) -> Vec<String> {
 fn a_json_escape_never_splits_a_character() {
     assert!(json::parse("\"\\é\"").is_err());
     assert_eq!(json::parse("[\n\"\\é\"]").unwrap_err().line, 1);
-    assert_eq!(geml::project(&geml::parse("[[#a[\"\\é\"]]]\n")), r#""[[#a[\"\\é\"]]]""#);
+    // The step is no step, so the reference names no block address: it does
+    // not resolve (§5.2).
+    assert_eq!(geml::project(&geml::parse("[[#a[\"\\é\"]]]\n")), r##"ref("#a[\"\\é\"]")"##);
+    assert_eq!(codes("=== data {#a}\n{\"k\":1}\n===\n\n[[#a[\"\\é\"]]]\n"), ["unresolved-reference:error"]);
     assert_eq!(codes("=== data\n\"\\é\"\n===\n"), ["data-parse:error"]);
     assert_eq!(codes("=== data {format=jsonl}\n1\n\"\\é\"\n===\n"), ["data-parse:error"]);
 }
@@ -147,7 +150,7 @@ fn yaml_nesting_is_bounded_at_data_depth() {
 }
 
 /// Round 6: a formula or a condition nests at most `MAX_EXPR_DEPTH` deep — a
-/// parenthesis, a unary `-`, a `not` — and deeper is the one diagnostic the
+/// parenthesis, a unary sign, a `not` — and deeper is the one diagnostic the
 /// reference gives, under the attribute's own code. A long flat run, `1+1+…`
 /// or `a or b or …`, is no nesting at all: it is read and evaluated as a list.
 #[test]
@@ -157,6 +160,7 @@ fn expression_nesting_is_bounded_and_runs_are_flat() {
     let t = Instant::now();
     for (attr, code) in [
         (format!("compute=\"C = {}1\"", "-".repeat(50_000)), "compute-error:error"),
+        (format!("compute=\"C = {}1\"", "+".repeat(50_000)), "compute-error:error"),
         (format!("compute=\"C = {}1{}\"", "(".repeat(50_000), ")".repeat(50_000)), "compute-error:error"),
         (format!("summary=\"A = {}sum(A)\"", "-".repeat(D + 1)), "summary-error:error"),
         (format!("where=\"{}A = 1\"", "not ".repeat(50_000)), "view-where-error:error"),
@@ -166,6 +170,7 @@ fn expression_nesting_is_bounded_and_runs_are_flat() {
     }
     // At the bound itself, each is read.
     assert!(codes(&view(format!("compute=\"C = {}1\"", "-".repeat(D)))).is_empty());
+    assert!(codes(&view(format!("compute=\"C = {}1\"", "+-".repeat(D / 2)))).is_empty());
     assert!(codes(&view(format!("compute=\"C = {}1{}\"", "(".repeat(D), ")".repeat(D)))).is_empty());
     assert!(codes(&view(format!("where=\"{}A = 1\"", "not ".repeat(D)))).is_empty());
     let d = geml::parse(&view(format!("compute=\"C = 1{}\" where=\"A = 9{}\"", "+1".repeat(100_000), " or A = 2".repeat(100_000))));
@@ -252,10 +257,10 @@ fn duplicate_meta_keys_are_found_by_a_set() {
 }
 
 /// Round 6: where every bracket, parenthesis and brace closes is worked out
-/// once for the whole run of inline text, and a `[[…]]` target is parsed
-/// only once it has a reference's shape, so an opener whose closer exists but
-/// never pairs costs a lookup, not a scan to the end; a footnote's `]` is
-/// sought only past its NAME.
+/// once for the whole run of inline text, and a `[[…]]` target is built only
+/// once it is known to have a fragment and no scheme, so an opener whose
+/// closer exists but never pairs costs a lookup, not a scan to the end; a
+/// footnote's `]` is sought only past its NAME.
 #[test]
 fn inline_openers_cost_a_lookup() {
     let n = 50_000;
@@ -263,6 +268,11 @@ fn inline_openers_cost_a_lookup() {
         ("nested `[[`", format!("{}]]", "[[".repeat(n))),
         ("balanced brackets", format!("{}{}", "[".repeat(n), "]".repeat(n))),
         ("`[[#a` that never closes", format!("{}{}", "[[#a".repeat(n), "]]".repeat(n))),
+        ("nested `[[` around no fragment", format!("{}{}", "[[".repeat(n), "]]".repeat(n))),
+        ("nested `[[` around a blank fragment", format!("{}#{}{}", "[[".repeat(n), " ".repeat(n), "]]".repeat(n))),
+        ("nested `[[a:` around a fragment", format!("{}#x{}", "[[a:".repeat(n), "]]".repeat(n))),
+        ("nested `[[`, a no-break space and `a:` around a fragment", format!("{}#x{}", "[[\u{a0}a:".repeat(n), "]]".repeat(n))),
+        ("nested `[[` each before a run of scheme characters", format!("{}#x{}", format!("[[{}", "a".repeat(100)).repeat(n / 10), "]]".repeat(n / 10))),
         ("footnote openers", "[^".repeat(n)),
         ("image openers", format!("{}]", "![".repeat(n))),
         ("links each opening an attribute object", "[a](b){".repeat(n)),

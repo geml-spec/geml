@@ -124,14 +124,13 @@ fn fence_like(line: &str) -> bool {
     registry::is_known(&name) || evidence
 }
 
-/// `indent "%%" [SP text]` (§3.1): the note's text.
+/// `indent "%%" [SP] [text]` (§3.1): the note's text. Whatever follows the
+/// marker, the line is a note — `%%x` as `%% x` — and one space or tab right
+/// after the marker is no part of its text.
 pub fn comment_line(line: &str) -> Option<String> {
     let t = line.trim_start_matches([' ', '\t']);
     let rest = t.strip_prefix("%%")?;
-    if rest.is_empty() {
-        return Some(String::new());
-    }
-    rest.strip_prefix(' ').map(|s| s.to_string())
+    Some(rest.strip_prefix([' ', '\t']).unwrap_or(rest).to_string())
 }
 
 /// A heading line after its `#` run and the spaces that follow it.
@@ -402,16 +401,25 @@ impl<'a> Scanner<'a> {
     /// Fold a fence or heading line ending in `\` with the lines after it
     /// (§4): the logical line and how many physical lines it took.
     fn fold(&self, i: usize, end: usize) -> (String, usize) {
-        let mut logical = self.lines[i].clone();
+        let first = &self.lines[i];
+        let Some(head) = first.strip_suffix('\\') else { return (first.clone(), 1) };
+        // §4: the backslash, the newline and the White_Space on either side
+        // of them become one space. The fold goes on while the line it took
+        // in ends with `\` too, and a line that ends with one and has no line
+        // after it folds with nothing: its `\` is dropped.
+        let mut logical = head.trim_end().to_string();
         let mut used = 1;
-        while logical.ends_with('\\') && i + used < end {
-            // §4: the backslash, the newline and the White_Space on either side
-            // of them become one space.
-            logical.pop();
-            logical.truncate(logical.trim_end().len());
-            logical.push(' ');
-            logical.push_str(self.lines[i + used].trim());
+        while i + used < end {
+            let next = self.lines[i + used].trim();
             used += 1;
+            logical.push(' ');
+            match next.strip_suffix('\\') {
+                Some(seg) => logical.push_str(seg.trim_end()),
+                None => {
+                    logical.push_str(next);
+                    break;
+                }
+            }
         }
         (logical, used)
     }
@@ -698,6 +706,7 @@ impl<'a> Scanner<'a> {
             children: vec![],
             data: vec![],
             value: None,
+            deferred: false,
             table: None,
             line: i + 1,
             body_start: body_start + 1,
@@ -883,7 +892,10 @@ mod tests {
     fn line_kinds() {
         assert_eq!(comment_line("  %% hi").as_deref(), Some("hi"));
         assert_eq!(comment_line("%%").as_deref(), Some(""));
-        assert!(comment_line("%%x").is_none());
+        assert_eq!(comment_line("%%x").as_deref(), Some("x"));
+        assert_eq!(comment_line("\t%%\tx y").as_deref(), Some("x y"));
+        assert_eq!(comment_line("%%  x").as_deref(), Some(" x"));
+        assert!(comment_line("% %").is_none() && comment_line("x %%").is_none());
         assert_eq!(heading_level("## x"), Some(2));
         assert!(heading_level("#x").is_none() && heading_level("####### x").is_none() && heading_level("#").is_none());
         let it = list_item("\t12. [x] done").unwrap();

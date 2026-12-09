@@ -108,7 +108,7 @@ WebAssembly（`wasm/pkg`）：`parse(text)` 和 `parseBytes(bytes)` 以 JSON 返
 ## 实现了什么
 
 - §0 输入规范化；§2 段落和列表；§3 类型块、围栏、带标签的关闭行、``` 屏蔽区、续行折叠；
-  §3.2 的 `json`、`jsonl` 和 `yaml` 子集，遵守 I-JSON 的限制；§4 属性、按 NFD 比较的名字、
+  §3.2 的 `json`、`jsonl`、`csv`、`tsv` 和 `yaml` 子集，遵守 I-JSON 的限制；§4 属性、按 NFD 比较的名字、
   标题 id、散文地址、合并后的 `meta`、插值；§5 行内原子、按分隔符侧翼规则的强调、引用和坐标；
   §6 表格；§6.1 视图，包括完整的 `compute`/`where`/`by`/`order`/`limit`/`select`/`summary`
   流程和显示格式；§9.2 嵌套上限；§9.5 URL scheme 规则。

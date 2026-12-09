@@ -11,6 +11,7 @@
 import type { Block, Document, ListItem } from "./geml.js";
 import type { Inline } from "./inline.js";
 import type { TableModel, TableCell, Align } from "./table.js";
+import { delimitedLines } from "./table.js";
 import type { Value } from "./attrs.js";
 import { docTitle, headingShift } from "./doc-title.js";
 import { buildStatechart, mermaidOf } from "./statechart.js";
@@ -33,23 +34,39 @@ function escText(s: string): string {
 // padded when the value starts or ends with a backtick or is wrapped in spaces
 // (CommonMark §6.1). With a single backtick a value closed its own span, and
 // what followed it — a tag included — was live Markdown.
-function codeSpan(v: string): string {
+function codeSpan(raw: string): string {
+  // A line ending inside a code span reads as a space (CommonMark §6.1), and is
+  // written as one: left as a line ending, the next line was still read for
+  // block structure first, and one that opens an HTML block interrupted the
+  // paragraph before the span closed — the span's text, live.
+  const v = raw.replace(/\r\n?|\n/g, " ");
   const longest = Math.max(0, ...(v.match(/`+/g) ?? []).map((r) => r.length));
   const fence = "`".repeat(longest + 1);
   // Wrapped in spaces with something else inside. Both ends being spaces, "a
   // non-space anywhere" is "a non-space inside": no backtracking pattern needed.
-  const wrapped = v.startsWith(" ") && v.endsWith(" ") && /\S/.test(v);
+  // Asked of the value as written: a line ending at either end already reads
+  // as the one space Markdown strips there, exactly as it did on its own line.
+  const wrapped = raw.startsWith(" ") && raw.endsWith(" ") && /\S/.test(raw);
   const pad = /^`|`$/.test(v) || wrapped ? " " : "";
   return fence + pad + v + pad + fence;
 }
 
 // TeX between `$` is not HTML, but a renderer without math support reads it as
 // Markdown, and `<` there opens a tag. `\lt` is the same glyph to KaTeX and MathJax.
-const mathText = (v: string): string => v.replace(/</g, "\\lt ");
+// A renderer without math support also reads `[text](dest)` there as a link:
+// an empty group between `]` and `(` is nothing to TeX and ends that reading.
+const mathText = (v: string): string => v.replace(/</g, "\\lt ").replace(/\]\(/g, "]{}(");
+// A display line that opens with `[` could be read as a link reference
+// definition (`[x]: dest`), which every `[x]` in the document would then use.
+const mathLine = (v: string): string => mathText(v).replace(/^( {0,3})\[/, "$1{}[");
 
-// A destination is written as GEML kept it, but Markdown ends one at a space and
-// reads `<` as its bracketed form, so those are percent-encoded.
-const mdDest = (d: string): string => d.replace(/[ <>]/g, (c) => encodeURIComponent(c));
+// A destination is written as GEML kept it, but Markdown ends one at a space or
+// a control character and reads `<` as its bracketed form, so those are
+// percent-encoded. A tab left as it was ended the destination early, and a
+// `[text](javascript:…)` written after it inside the destination became a link
+// of its own.
+// eslint-disable-next-line no-control-regex
+const mdDest = (d: string): string => d.replace(/[\u0000-\u0020\u007f<>]/g, (c) => encodeURIComponent(c));
 
 function linkDest(n: Extract<Inline, { type: "link" }>): string {
   if (n.href !== undefined) return mdDest(n.href);
@@ -98,7 +115,13 @@ function inline(n: Inline, ctx: MdCtx): string {
 
 function seq(ns: Inline[], ctx: MdCtx): string {
   let out = "";
-  ns.forEach((n, k) => { out += n.type === "code" && fencedSpan(n.value, out, ns[k + 1]) ? codeFence(n.value) : inline(n, ctx); });
+  ns.forEach((n, k) => {
+    let piece = n.type === "code" && fencedSpan(n.value, out, ns[k + 1]) ? codeFence(n.value) : inline(n, ctx);
+    // `[^id]` is the one piece that ends in a bare `]`. Text opening with `(`
+    // right after it made the pair a link — `[^1](javascript:…)`.
+    if (piece.startsWith("(") && ns[k - 1]?.type === "footnote") piece = "\\" + piece;
+    out += piece;
+  });
   return out;
 }
 
@@ -111,9 +134,14 @@ function seq(ns: Inline[], ctx: MdCtx): string {
 // list item or a heading. So: the opening delimiter at the start of its line,
 // the closing one ending its line, and the content opening and closing with a
 // line break.
+//
+// Both delimiters at most three spaces in: Markdown reads a line indented four
+// or more as no fence at all, and the "code" between such a pair was then live
+// Markdown — an HTML block included. A span that does not fit is written as an
+// inline code span instead.
 function fencedSpan(v: string, before: string, next: Inline | undefined): boolean {
-  return /^[ \t]*\n/.test(v) && /\n[ \t]*$/.test(v)
-    && /(?:^|\n)[ \t]*$/.test(before)
+  return /^[ \t]*\n/.test(v) && /\n {0,3}$/.test(v)
+    && /(?:^|\n) {0,3}$/.test(before)
     && (next === undefined || (next.type === "text" && /^[ \t]*(?:\n|$)/.test(next.value)));
 }
 
@@ -207,12 +235,16 @@ function listToMd(b: Extract<Block, { kind: "list" }>, indent: string, ctx: MdCt
 }
 
 function fence(lang: string, body: string[]): string {
+  // Every line Markdown will see: a bare CR is a line ending there too, and a
+  // body element that carried one hid a line from the measure below — a title
+  // of "A\r```\r<img …>" closed the fence and went on as live HTML.
+  const lines = body.flatMap((l) => l.split(/\r\n?|\n/));
   // Use a longer fence than any backtick run in the body so it can't close early.
   let max = 2;
-  for (const ln of body) { const m = /^(`+)/.exec(ln.trim()); if (m) max = Math.max(max, m[1]!.length); }
+  for (const ln of lines) { const m = /^(`+)/.exec(ln.trim()); if (m) max = Math.max(max, m[1]!.length); }
   const f = "`".repeat(Math.max(3, max + 1));
   // An info string may not hold a backtick, or the line is no fence at all.
-  return [f + lang.replace(/[`\r\n]/g, ""), ...body, f].join("\n");
+  return [f + lang.replace(/[`\r\n]/g, ""), ...lines, f].join("\n");
 }
 
 function attr(b: Extract<Block, { kind: "block" }>, key: string): string | undefined {
@@ -259,7 +291,9 @@ function typedToMd(b: Extract<Block, { kind: "block" }>, ctx: MdCtx): string {
     const fmt = attr(b, "format") ?? "json";
     if (raw.length === 0 && b.value !== undefined) {
       const v = b.value;
-      const body = fmt === "jsonl" && Array.isArray(v)
+      const delimited = fmt === "csv" || fmt === "tsv" ? delimitedLines(v, fmt) : null;
+      const body = delimited !== null ? delimited
+        : fmt === "jsonl" && Array.isArray(v)
         ? v.map((x) => JSON.stringify(x))
         : JSON.stringify(v, null, 2).split("\n");
       ctx.notes.add(`data from external source \`${attr(b, "src") ?? "?"}\` inlined as its loaded value`);
@@ -267,7 +301,7 @@ function typedToMd(b: Extract<Block, { kind: "block" }>, ctx: MdCtx): string {
     }
     return fence(fmt, raw);
   }
-  if (b.type === "math") return ["$$", ...raw.map(mathText), "$$"].join("\n");
+  if (b.type === "math") return ["$$", ...raw.map(mathLine), "$$"].join("\n");
   // A `view` (GEP-0012) publishes a relation and nothing else, so it exports as
   // the grid it renders. Without this it fell through to the unknown-type path
   // and became an EMPTY ```view fence: `--to html` showed the rows and
@@ -292,7 +326,7 @@ function typedToMd(b: Extract<Block, { kind: "block" }>, ctx: MdCtx): string {
         ctx.notes.add("`geml-statechart` block(s) defined in a `data=` block cannot render in Markdown; emitted a descriptor");
         return fence("geml-statechart", [`data=${attr(b, "data")}`]);
       }
-      const { model } = buildStatechart({ body: raw.join("\n"), attrs: b.attrs });
+      const { model } = buildStatechart({ body: raw.join("\n"), attrs: b.attrs, leaveReferences: true });
       if (model !== null) return fence("mermaid", mermaidOf(model).split("\n"));
       ctx.notes.add("`geml-statechart` block(s) with errors cannot render in Markdown; emitted the body");
       return fence("json", raw);

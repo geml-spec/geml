@@ -182,14 +182,38 @@ const TABLE_SEP = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
 // parser reads one) and the line that closes it: a bare `=` run of the same
 // length, or a labeled close naming its id. -1 when it never closes.
 const GEML_OPEN = /^(={3,})[ \t]*([A-Za-z][A-Za-z0-9_-]*)[ \t]*(?:(\{.*\})[ \t]*)?$/;
-function gemlClose(lines: readonly string[], i: number, len: number, attrs: string | undefined): number {
-  const id = /(?:^|[{\s])#([^\s}]+)/.exec(attrs ?? "")?.[1];
-  for (let j = i + 1; j < lines.length; j++) {
+//
+// Every line that can close one is indexed once — bare runs by their length,
+// labeled closes by the id they name — and a block's close is the first such
+// line after its open. Looked for line by line from each open, a block that
+// never closes read to the end of the file, and a file of such opens cost the
+// square of its length.
+interface Closers { bare: Map<number, number[]>; labeled: Map<string, number[]> }
+function closersOf(lines: readonly string[]): Closers {
+  const bare = new Map<number, number[]>();
+  const labeled = new Map<string, number[]>();
+  const add = <K>(m: Map<K, number[]>, k: K, j: number): void => { const at = m.get(k); if (at) at.push(j); else m.set(k, [j]); };
+  for (let j = 0; j < lines.length; j++) {
+    if (lines[j]!.charCodeAt(0) !== 61 /* = */) continue;
     const l = lines[j]!.replace(/[ \t]+$/, "");
-    if (l === "=".repeat(len)) return j;
-    if (id !== undefined && /^={3,}[ \t]*#/.test(l) && l.replace(/^={3,}[ \t]*#/, "") === id) return j;
+    if (/^={3,}$/.test(l)) add(bare, l.length, j);
+    else { const m = /^={3,}[ \t]*#(.*)$/.exec(l); if (m) add(labeled, m[1]!, j); }
   }
-  return -1;
+  return { bare, labeled };
+}
+/** The first entry of an ascending list that is greater than `i`, or -1. */
+function firstAfter(at: number[] | undefined, i: number): number {
+  if (at === undefined) return -1;
+  let lo = 0, hi = at.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (at[mid]! > i) hi = mid; else lo = mid + 1; }
+  return lo < at.length ? at[lo]! : -1;
+}
+function gemlClose(closers: Closers, i: number, len: number, attrs: string | undefined): number {
+  const id = /(?:^|[{\s])#([^\s}]+)/.exec(attrs ?? "")?.[1];
+  const bare = firstAfter(closers.bare.get(len), i);
+  const labeled = id === undefined ? -1 : firstAfter(closers.labeled.get(id), i);
+  if (bare < 0) return labeled;
+  return labeled < 0 ? bare : Math.min(bare, labeled);
 }
 
 export function mdToGeml(source: string): ConvertResult {
@@ -197,6 +221,7 @@ export function mdToGeml(source: string): ConvertResult {
   const out: string[] = [];
   const notes: string[] = [];
   const ids: Record<string, number> = {}; // per-type id counters for auto-ids
+  let closers: Closers | undefined;        // built at the first GEML open, if there is one
   let i = 0;
 
   // YAML frontmatter (must be the very first line).
@@ -255,7 +280,7 @@ export function mdToGeml(source: string): ConvertResult {
     // heading, and the close was gone.
     const g = GEML_OPEN.exec(line);
     if (g) {
-      const close = gemlClose(lines, i, g[1]!.length, g[3]);
+      const close = gemlClose(closers ??= closersOf(lines), i, g[1]!.length, g[3]);
       if (close > i) {
         notes.push(`line ${i + 1} opens a GEML fence and was kept as one (escape it as \\=== to keep it prose): ${line.trim().slice(0, 40)}`);
         for (let k = i; k <= close; k++) out.push(lines[k]!);

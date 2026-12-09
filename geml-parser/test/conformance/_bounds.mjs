@@ -50,6 +50,13 @@ export function coreCases(b) {
   const R = Math.round(Math.sqrt(C)), W = Math.floor(C / R) + 1;
   const wide = `=== table {#t format=csv header=0}\n${Array(W).fill("v").join(",")}\n${"v\n".repeat(R - 1)}===\n`;
 
+  // The same edge from a record array (§6.1): R records that write W keys
+  // between them — key j in record j mod R — are W columns over R rows.
+  const keysOf = (r) => Array.from({ length: W }, (_, j) => j).filter((j) => j % R === r).map((j) => `k${j}`);
+  const records = Array.from({ length: R }, (_, r) => `{${keysOf(r).map((k) => `"${k}":1`).join(",")}}`);
+  const firstSeen = Array.from({ length: R }, (_, r) => keysOf(r)).flat();
+  const wideRecords = `=== data {#r format=jsonl}\n${records.join("\n")}\n===\n\n=== view {#v src=#r}\n===\n`;
+
   const chain = (n) => {
     let s = "=== table {#t format=csv header=1}\nId, N\na, 1\n===\n";
     for (let i = 1; i <= n; i++) s += `\n=== view {#v${i} src=#${i === 1 ? "t" : `v${i - 1}`}}\n===\n`;
@@ -79,6 +86,8 @@ export function coreCases(b) {
     "views.json": [
       bound("table-cells", { name: `table: ${W} columns over ${R} rows is one column past table-cells — table-too-large, no rows, no ragged rows reported (§6, §9.2)`,
         geml: wide, want: `table(${JSON.stringify(Array.from({ length: W }, (_, i) => letters(i + 1)))})`, diagnostics: ["table-too-large:error"] }),
+      bound("table-cells", { name: `view: a record array of ${W} keys over ${R} records is one column past table-cells — table-too-large, its columns and no rows (§6.1, §9.2)`,
+        geml: wideRecords, want: `data([${records.join(",")}]) view(${JSON.stringify(firstSeen)})`, diagnostics: ["table-too-large:error"] }),
       bound("chain-depth", { name: `view: a chain of ${L} views publishes at its end (§6.1, §9.3)`,
         geml: chain(L), want: `table(["Id","N"] ["a","1"])${rows.repeat(L)}`, diagnostics: [] }),
       bound("chain-depth", { name: `view: the ${ordinal(L + 1)} view of a chain is view-source-too-deep and publishes no rows (§6.1, §9.3)`,

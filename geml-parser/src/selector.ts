@@ -13,7 +13,7 @@
 // selector logic stays here, where it can be unit-tested on plain data.
 
 import { createHash } from "node:crypto";
-import { type Value, parseAttrs, tokenize } from "./attrs.js";
+import { type Value, nfd, parseAttrs, tokenize } from "./attrs.js";
 
 // Structurally identical to geml.ts's Span; declared here so this module stays
 // import-free of geml.ts (see the header note).
@@ -283,7 +283,7 @@ export function addressUnits(units: Unit[], textOf: (u: Unit) => string): Addres
 // What shortestAddress asks of the whole listing, counted once per listing:
 // asked per row, a pass over every unit made a listing of n blocks cost n².
 // geml.ts's nameKey (NFD), restated: geml.ts imports this module, not the reverse.
-const nameKey = (name: string): string => name.normalize("NFD");
+const nameKey = (name: string): string => nfd(name);
 interface Tally { types: Map<string, number>; metaId: boolean; firstById: Map<string, Addressed> }
 const TALLY = new WeakMap<Addressed[], Tally>();
 function tallyOf(all: Addressed[]): Tally {

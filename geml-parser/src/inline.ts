@@ -56,8 +56,31 @@ export interface Ref {
   embed?: true;
 }
 
+// §4: one `{{key}}` the single pass over flow text replaced — what was written
+// and the value that stands there now.
+export interface Substitution { src: string; value: string }
+
+// Where a substitution stands in the text the scanner reads: U+0000, its
+// index among the sink's substitutions, U+0000. The value itself is not in
+// that text, which is how it stays what §4 says it is — never rescanned: no
+// character of it opens an atom, closes a bracket or flanks a delimiter. §0.4
+// leaves no U+0000 in a document, so none stands there by accident.
+export const MARK = "\u0000";
+const MARKS = /\u0000(\d+)\u0000/g;
+export const markOf = (index: number): string => MARK + index + MARK;
+/** `s` with each mark replaced by its value: the text as a reader sees it. */
+export function expandMarks(s: string, subs: readonly Substitution[] | undefined): string {
+  return subs === undefined || !s.includes(MARK) ? s : s.replace(MARKS, (m, n: string) => subs[Number(n)]?.value ?? m);
+}
+/** `s` with each mark replaced by what was written: an attribute value is never interpolated (§4). */
+function restoreMarks(s: string, subs: readonly Substitution[] | undefined): string {
+  return subs === undefined || !s.includes(MARK) ? s : s.replace(MARKS, (m, n: string) => subs[Number(n)]?.src ?? m);
+}
+
 export interface RefSink {
   refs: Ref[];
+  // The `{{key}}` substitutions of the text handed to parseInline, by index (see MARK).
+  interp?: Substitution[];
   // ParseOptions.markdown: the text is Markdown, so `[[name]]` is a wikilink, a
   // footnote needs a `[^label]:` definition to be one, and so on (geml.ts keeps
   // the register).
@@ -128,8 +151,22 @@ export function schemeOf(url: string): string | null {
   // URL, so `java\tscript:` and `\x01javascript:` execute as javascript:. Strip
   // every [\x00-\x20] before detecting the scheme so the allowlist can't be
   // evaded that way (R2-2).
-  const m = /^([a-z][a-z0-9+.-]*):/i.exec(url.replace(/[\x00-\x20]/g, ""));
-  return m ? m[1]!.toLowerCase() : null;
+  //
+  // Read no further than a scheme can run: the first character that is not
+  // part of one settles it. Stripping the whole string first cost its length
+  // on every call, and a `[[` that fails to be a reference calls this with
+  // everything up to its `]]` — 27,000 nested `[[a:` (158 KB) took 1.4 s, and
+  // twice that took four times as long.
+  let scheme = "";
+  for (let k = 0; k < url.length; k++) {
+    const c = url.charCodeAt(k);
+    if (c <= 0x20) continue;
+    if (c === 58) return scheme === "" ? null : scheme.toLowerCase();
+    const letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+    if (scheme === "" ? !letter : !(letter || (c >= 48 && c <= 57) || c === 43 || c === 45 || c === 46)) return null;
+    scheme += url[k];
+  }
+  return null;
 }
 
 // A destination is safe to emit when it has no scheme (relative / anchor /
@@ -201,7 +238,16 @@ interface Pairs {
   br: Int32Array;   // partner of `[` at absolute index k, or -1
   lb: Int32Array;   // partner of a link text's or an image alt's `[`, or -1
   pa: Int32Array;   // partner of a destination's `(`, or -1
+  wk: Int32Array;   // the `]` a reference's target closes at when read from index k, or -1
+  nb: Int32Array;   // the first `]` at or after index k on its line, or -1
   off: number;      // absolute index of the current window's first character
+  inLink?: boolean; // the window is a link's text: no link and no `[[…]]` is read in it (§5.3(3))
+  lineEnd?: boolean; // the text ends where a line of prose ends: a `\` there is a hard break (§5.1)
+  // The whole inline with its marks expanded, and where each index of the
+  // marked text falls in it: a destination, a target, an id or an alt is cut
+  // from here, so what is taken out of the text carries the values.
+  ex?: { s: string; at: Int32Array };
+  subs?: readonly Substitution[];
   ab?: { s: string; end: Int32Array }; // attrEnds of the string readAttrs last read
 }
 
@@ -209,7 +255,10 @@ interface Pairs {
 // first item leaves outside a code span, inline math and a backslash escape —
 // CommonMark's rule, those atoms binding tighter than link text. A
 // destination's parentheses skip a `\` and the character after it. A
-// reference's or a footnote's brackets are an address's, and are counted raw.
+// footnote's id runs to the first `]` on its line. A reference's target (§5.2) is an
+// address on one line: its brackets nest, the quoted string that opens a
+// coordinate step (`["…"]`) runs to its closing quote whatever it holds, and a
+// line break outside such a string ends the target unclosed.
 //
 // One pass builds all three maps, reading char codes. A document's inline
 // strings come in several representations (one- and two-byte, sliced,
@@ -247,7 +296,23 @@ function pairsOf(s: string): Pairs {
       else if (c === 41) { const j = ps.pop(); if (j !== undefined) pa[j] = i; }
     }
   }
-  return { br, lb, pa, off: 0 };
+  // Read backwards, so each index knows its answer from the ones after it:
+  // wk[k] is the `]` at which a target read from k closes, wq[k] the `"` that
+  // closes a quoted string read from k.
+  const wk = new Int32Array(n + 2).fill(-1);
+  const wq = new Int32Array(n + 2).fill(-1);
+  const nb = new Int32Array(n + 2).fill(-1);
+  const past = (j: number): number => (j < 0 ? -1 : wk[j + 1]!);
+  for (let k = n - 1; k >= 0; k--) {
+    const c = s.charCodeAt(k);
+    wq[k] = c === 92 ? wq[k + 2]! : c === 34 ? k : wq[k + 1]!;
+    nb[k] = c === 93 ? k : c === 10 ? -1 : nb[k + 1]!;
+    wk[k] = c === 91 ? (s.charCodeAt(k + 1) === 34 ? past(past(wq[k + 2]!)) : past(wk[k + 1]!))
+      : c === 93 ? k
+      : c === 10 ? -1
+      : wk[k + 1]!;
+  }
+  return { br, lb, pa, wk, nb, off: 0 };
 }
 
 // A link label is a bracket-balanced span, so the map restricted to it IS the
@@ -263,15 +328,43 @@ function pairEnd(m: Int32Array, p: Pairs, s: string, i: number): number {
   return end < s.length ? end : -1;
 }
 
+// The text between `from` and `to` as it reads with its `{{key}}` marks
+// expanded (§4): what a destination, a target, an id or an alt is.
+function cut(s: string, from: number, to: number, p: Pairs): string {
+  return p.ex === undefined ? s.slice(from, to) : p.ex.s.slice(p.ex.at[p.off + from]!, p.ex.at[p.off + to]!);
+}
+function expansionOf(s: string, subs: readonly Substitution[]): { s: string; at: Int32Array } {
+  const at = new Int32Array(s.length + 1);
+  const parts: string[] = [];
+  let len = 0, from = 0, k = 0;
+  while (k < s.length) {
+    if (s.charCodeAt(k) === 0) {
+      const close = s.indexOf(MARK, k + 1);
+      const sub = close > k + 1 && /^\d+$/.test(s.slice(k + 1, close)) ? subs[Number(s.slice(k + 1, close))] : undefined;
+      if (sub !== undefined) {
+        parts.push(s.slice(from, k), sub.value);
+        for (let j = k; j <= close; j++) at[j] = len;
+        len += sub.value.length;
+        k = from = close + 1;
+        continue;
+      }
+    }
+    at[k++] = len++;
+  }
+  at[s.length] = len;
+  parts.push(s.slice(from));
+  return { s: parts.join(""), at };
+}
+
 // Read a destination's balanced `(...)` starting at s[i]==='('. Returns content
 // and index just past the closing ')', or null if unbalanced or broken by a
-// line end (§5.3(3)).
+// line end (§5.3(3)). Where it closes is read from the text as written; what
+// it holds is that text with its `{{key}}` marks expanded.
 function readParen(s: string, i: number, p: Pairs): { content: string; end: number } | null {
   if (s[i] !== "(") return null;
   const j = pairEnd(p.pa, p, s, i);
   if (j < 0) return null;
-  const content = s.slice(i + 1, j);
-  return content.includes("\n") ? null : { content, end: j + 1 };
+  return s.slice(i + 1, j).includes("\n") ? null : { content: cut(s, i + 1, j, p), end: j + 1 };
 }
 
 // Read a link's text or an image's alt, `[...]` starting at s[i]==='[' (§5.3(3)).
@@ -279,6 +372,13 @@ function readLabel(s: string, i: number, p: Pairs): { content: string; end: numb
   if (s[i] !== "[") return null;
   const j = pairEnd(p.lb, p, s, i);
   return j < 0 ? null : { content: s.slice(i + 1, j), end: j + 1 };
+}
+
+// Read a reference's target, the text after `[[` starting at s[i]. Returns it
+// and the index just past the closing `]]`, or null when it is not closed.
+function readTarget(s: string, i: number, p: Pairs): { content: string; end: number } | null {
+  const j = pairEnd(p.wk, p, s, i);
+  return j < 0 || s[j + 1] !== "]" ? null : { content: cut(s, i, j, p), end: j + 2 };
 }
 
 // Read a balanced `[...]` starting at s[i]==='['. Returns content and index
@@ -313,7 +413,7 @@ function readAttrs(s: string, i: number, p: Pairs): { attrs: ReturnType<typeof p
   if (s[i] !== "{") return null;
   if (p.ab?.s !== s) p.ab = { s, end: attrEnds(s) };
   const k = p.ab.end[i + 1]!;
-  return k < 0 ? null : { attrs: parseAttrs(s.slice(i, k + 1)), end: k + 1 };
+  return k < 0 ? null : { attrs: parseAttrs(restoreMarks(s.slice(i, k + 1), p.subs)), end: k + 1 };
 }
 
 // A phase-A atom in the phase-B sequence, carrying the first and last
@@ -363,19 +463,35 @@ function scanAtoms(s: string, line: number, sink: RefSink, depth: number, p: Pai
     // Only `\`, a backtick, `$`, `[` and `!` can start an atom; anything else is
     // text, passed over by its char code (see pairsOf on why not `s[i]`).
     const code = s.charCodeAt(i);
-    if (code !== 92 && code !== 96 && code !== 36 && code !== 91 && code !== 33) { i++; continue; }
+    if (code !== 92 && code !== 96 && code !== 36 && code !== 91 && code !== 33 && code !== 0) { i++; continue; }
     const c = s[i]!;
+
+    // §4: a `{{key}}` the single pass replaced. Its value is text and nothing
+    // else; a delimiter run beside it flanks against the braces that were written.
+    if (code === 0) {
+      const close = s.indexOf(MARK, i + 1);
+      const sub = close > i + 1 && /^\d+$/.test(s.slice(i + 1, close)) ? p.subs?.[Number(s.slice(i + 1, close))] : undefined;
+      if (sub === undefined) { i++; continue; }
+      flush(i);
+      out.push({ node: { type: "text", value: sub.value }, first: "{", last: "}" });
+      textFrom = i = close + 1;
+      continue;
+    }
 
     // §5.3(1): backslash escape / hard break.
     if (c === "\\") {
       const next = s[i + 1];
-      if (next === undefined || next === "\n") { // line-final backslash
+      // A `\` that ends a line of prose is a hard break — the last line of a
+      // paragraph or a list item too. The end of any other text (a heading's,
+      // which folds instead; a table cell's) is no line end, and a `\` there
+      // is a backslash: read as a break, a cell `C:\dir\` lost its last character.
+      if (next === "\n" || (next === undefined && p.lineEnd === true)) {
         const end = i + (next === undefined ? 1 : 2);
         atom({ type: "break" }, i, end);
         i = end;
         continue;
       }
-      if (/[!-/:-@[-`{-~]/.test(next)) {
+      if (next !== undefined && /[!-/:-@[-`{-~]/.test(next)) {
         // ASCII punctuation -> literal, emitted as its own text atom so phase B
         // (emphasis) cannot mistake an escaped `*`/`~` for a delimiter (§5.3(1)).
         atom({ type: "text", value: next }, i, i + 2);
@@ -421,8 +537,9 @@ function scanAtoms(s: string, line: number, sink: RefSink, depth: number, p: Pai
     // projection rules would refuse twice over (not inline content; a cycle).
     // A name ending in `.geml` is a GEML document and keeps GEML's check.
     if (sink.markdown && (c === "[" ? s[i + 1] === "[" : c === "!" && s[i + 1] === "[" && s[i + 2] === "[")) {
-      const inner = readBracket(s, c === "!" ? i + 2 : i + 1, p);
-      if (inner && s[inner.end] === "]") {
+      // On one line, closed as a reference's target is (readTarget).
+      const inner = readTarget(s, c === "!" ? i + 3 : i + 2, p);
+      if (inner) {
         const bar = inner.content.indexOf("|");
         const dest = (bar < 0 ? inner.content : inner.content.slice(0, bar)).trim();
         const hash = dest.indexOf("#");
@@ -435,14 +552,14 @@ function scanAtoms(s: string, line: number, sink: RefSink, depth: number, p: Pai
         if ((name !== "" || (frag !== undefined && frag !== "")) && schemeOf(name) === null) {
           const node: Inline = frag !== undefined
             ? { type: "autoref", anchor: frag, ...(name !== "" ? { doc: name } : {}) }
-            : { type: "text", value: s.slice(i, inner.end + 1) };
-          atom(node, i, inner.end + 1);
+            : { type: "text", value: s.slice(i, inner.end) };
+          atom(node, i, inner.end);
           if (/\.geml$/i.test(name)) {
             sink.refs.push({ kind: "cross", doc: name, anchor: frag, line: at(i), ...(node.type === "autoref" ? { node } : {}) });
           } else {
             sink.refs.push({ kind: "wikilink", ...(name !== "" ? { doc: name } : {}), anchor: frag, line: at(i) });
           }
-          i = inner.end + 1;
+          i = inner.end;
           continue;
         }
       }
@@ -453,19 +570,20 @@ function scanAtoms(s: string, line: number, sink: RefSink, depth: number, p: Pai
     // Otherwise `![[#x]]` reads as an image whose label happens to be `[#x]`, and
     // `![[#x]](y)` would be claimed whole — the parenthesis run has to stay
     // literal text, which is what this ordering pins.
-    if (c === "!" && s[i + 1] === "[" && s[i + 2] === "[") {
-      const inner = readBracket(s, i + 2, p); // the inner [...] after `![`
-      if (inner && s[inner.end] === "]") {
+    // (Markdown has neither form: a `[[…]]` there that is no wikilink is text.)
+    if (c === "!" && s[i + 1] === "[" && s[i + 2] === "[" && !sink.markdown) {
+      const inner = readTarget(s, i + 3, p); // what follows `![[`
+      if (inner) {
         const { doc, anchor } = classifyDest(inner.content.trim());
         if (anchor) {
           const node: Extract<Inline, { type: "project" }> = { type: "project", anchor };
           if (doc) node.doc = doc;
-          atom(node, i, inner.end + 1);
+          atom(node, i, inner.end);
           // Validated by the same §8 resolver as any reference; the target's TYPE
           // is checked separately, since only inline content can be projected.
           sink.refs.push({ kind: doc ? "cross" : "autoref", doc, anchor, line: at(i), node });
           (sink.projections ??= []).push(doc === undefined ? { anchor, line: at(i) } : { doc, anchor, line: at(i) });
-          i = inner.end + 1;
+          i = inner.end;
           continue;
         }
       }
@@ -487,7 +605,7 @@ function scanAtoms(s: string, line: number, sink: RefSink, depth: number, p: Pai
         // block: `=== embed`. Recorded for the caller to report.
         if (/\.geml(#|$)/i.test(src)) (sink.mediaDocTargets ??= []).push({ src, line: at(i) });
         const node: Extract<Inline, { type: "image" }> = {
-          type: "image", alt: label.content, src, attrs: attrObj.attrs,
+          type: "image", alt: cut(s, i + 2, label.end - 1, p), src, attrs: attrObj.attrs,
         };
         const as = attrObj.attrs["as"];
         if (typeof as === "string") node.as = as;
@@ -498,37 +616,41 @@ function scanAtoms(s: string, line: number, sink: RefSink, depth: number, p: Pai
       }
     }
 
-    // §5.3(2): auto-reference [[#id]].
-    if (c === "[" && s[i + 1] === "[") {
-      const inner = readBracket(s, i + 1, p); // inner [...] after the first [
-      if (inner && s[inner.end] === "]") {
+    // §5.3(2): auto-reference [[#id]]. In a link's text it is text: a link or a
+    // reference never nests in another (§5.3(3)).
+    if (c === "[" && s[i + 1] === "[" && p.inLink !== true && !sink.markdown) {
+      const inner = readTarget(s, i + 2, p); // what follows `[[`
+      if (inner) {
         const target = inner.content.trim();
         const { doc, anchor } = classifyDest(target);
         if (anchor) {
           const node: Extract<Inline, { type: "autoref" }> = { type: "autoref", anchor };
           if (doc) node.doc = doc;
-          atom(node, i, inner.end + 1);
+          atom(node, i, inner.end);
           sink.refs.push({ kind: doc ? "cross" : "autoref", doc, anchor, line: at(i), node });
-          i = inner.end + 1;
+          i = inner.end;
           continue;
         }
       }
     }
 
-    // §5.3(2): footnote reference [^id].
+    // §5.3(2): footnote reference [^id]. The id is what stands between `[^`
+    // and the first `]` on the line, trimmed, whatever it is: one that can
+    // name no block is a footnote that does not resolve, never text (§5.2).
+    // With nothing there, `[^` is text.
     if (c === "[" && s[i + 1] === "^") {
-      const br = readBracket(s, i, p);
-      if (br && br.content.startsWith("^")) {
-        const ref = br.content.slice(1).trim();
-        atom({ type: "footnote", ref }, i, br.end);
+      const close = pairEnd(p.nb, p, s, i + 2);
+      const ref = close < 0 ? "" : cut(s, i + 2, close, p).trim();
+      if (ref !== "") {
+        atom({ type: "footnote", ref }, i, close + 1);
         sink.refs.push({ kind: "footnote", anchor: ref, line: at(i) });
-        i = br.end;
+        i = close + 1;
         continue;
       }
     }
 
-    // §5.3(2): link [text](dest){…}.
-    if (c === "[") {
+    // §5.3(2): link [text](dest){…}. In another link's text it is text.
+    if (c === "[" && p.inLink !== true) {
       const label = readLabel(s, i, p);
       const paren = label ? readParen(s, label.end, p) : null;
       if (label && paren) {
@@ -539,7 +661,7 @@ function scanAtoms(s: string, line: number, sink: RefSink, depth: number, p: Pai
           type: "link",
           // The label window starts one character past this `[`, so the shared
           // maps are read at that offset instead of being rebuilt for it.
-          children: parseInline(label.content, at(i + 1), sink, depth + 1, { br: p.br, lb: p.lb, pa: p.pa, off: p.off + i + 1 }),
+          children: parseInline(label.content, at(i + 1), sink, depth + 1, { br: p.br, lb: p.lb, pa: p.pa, wk: p.wk, nb: p.nb, off: p.off + i + 1, inLink: true, ex: p.ex, subs: p.subs }),
           attrs: attrObj.attrs,
         };
         if (dest.href) node.href = dest.href;
@@ -603,7 +725,24 @@ type ENode =
   | { t: "text"; v: string; prev: ENode | null; next: ENode | null }
   | DNode
   | { t: "atom"; node: Inline; prev: ENode | null; next: ENode | null }
-  | { t: "wrap"; kind: "emph" | "strong" | "strike"; kids: ENode | null; prev: ENode | null; next: ENode | null };
+  // `h`: how many levels of inline nesting this span is, itself included.
+  | { t: "wrap"; kind: "emph" | "strong" | "strike"; kids: ENode | null; h: number; prev: ENode | null; next: ENode | null };
+
+// How many levels of nesting an inline is: 0 for one that holds no others.
+// Walked with its own stack — a link's content is bounded by INLINE_NESTING,
+// but nothing here should depend on that.
+function inlineHeight(node: Inline): number {
+  let max = 0;
+  const todo: [Inline, number][] = [[node, 0]];
+  while (todo.length > 0) {
+    const [n, above] = todo.pop()!;
+    const kids = (n as { children?: Inline[] }).children;
+    if (!Array.isArray(kids)) continue;
+    if (above + 1 > max) max = above + 1;
+    for (const k of kids) todo.push([k, above + 1]);
+  }
+  return max;
+}
 
 // Left/right-flanking for a delimiter run, given the chars on either side.
 function flank(before: string | undefined, after: string | undefined): { open: boolean; close: boolean } {
@@ -690,7 +829,14 @@ function unlink(node: ENode, head: ENode): ENode {
 // The CommonMark emphasis algorithm over the delimiter list: scan closers left
 // to right, pair each with the nearest eligible opener, wrap the span, and bound
 // future searches with `bottom` so the scan stays linear and deterministic.
-function processEmphasis(head: ENode, first: DNode | null): ENode {
+//
+// §9.2: a span that would nest deeper than INLINE_NESTING — counting the
+// `level` links it already stands inside — is not made: its closer stays
+// literal text and the scan goes on, with `inline-nesting-too-deep` reported
+// through `tooDeep`. Without the bound, `*a ` four thousand times over and its
+// closers built a tree that deep, and every walk of it by recursion — this
+// file's own, the renderer's, the serializer's — overflowed the stack.
+function processEmphasis(head: ENode, first: DNode | null, level: number, tooDeep: () => void): ENode {
   // The cut-off is a delimiter POSITION, not a node: the delimiter it names can
   // be consumed and unlinked later on, and a stale node reference would then
   // never be reached — the search would run to the head of the list every time,
@@ -720,6 +866,22 @@ function processEmphasis(head: ENode, first: DNode | null): ENode {
       opener = opener.dprev;
     }
 
+    let height = 1;
+    if (found) {
+      for (let p = found.next; p && p !== closer; p = p.next) {
+        const h = p.t === "wrap" ? p.h : p.t === "atom" ? inlineHeight(p.node) : 0;
+        if (h + 1 > height) height = h + 1;
+      }
+      if (level + height > INLINE_NESTING) {
+        // Refused, and treated as a closer with no opener: the cut-off below
+        // keeps every later closer of this kind from reaching the same opener
+        // — its span would hold this one, and be at least as deep — so the
+        // spans measured for refusals never overlap, and the scan stays linear.
+        tooDeep();
+        found = null;
+      }
+    }
+
     if (found) {
       const use = ch === "~" ? 2 : (found.n >= 2 && closer.n >= 2 ? 2 : 1);
       const kind = ch === "~" ? "strike" : use === 2 ? "strong" : "emph";
@@ -734,7 +896,7 @@ function processEmphasis(head: ENode, first: DNode | null): ENode {
         if (kidsTail) kidsTail.next = p; else kidsHead = p;
         kidsTail = p; p = q;
       }
-      const wrap: ENode = { t: "wrap", kind, kids: kidsHead, prev: found, next: closer };
+      const wrap: ENode = { t: "wrap", kind, kids: kidsHead, h: height, prev: found, next: closer };
       found.next = wrap; closer.prev = wrap;
       found.n -= use; closer.n -= use;
       if (found.n === 0) head = unlink(found, head);
@@ -770,23 +932,36 @@ function finalize(head: ENode | null): Inline[] {
   return out;
 }
 
-function emphasize(parts: (string | AtomPart)[]): Inline[] {
+function emphasize(parts: (string | AtomPart)[], level: number, tooDeep: () => void): Inline[] {
   const { head, first } = tokenizeRuns(parts);
-  return head ? finalize(processEmphasis(head, first)) : [];
+  return head ? finalize(processEmphasis(head, first, level, tooDeep)) : [];
 }
 
 // `pairs` is internal: the bracket/paren partner maps of the WHOLE inline, with
 // the offset of this call's window into them. Only the recursive link-label call
 // supplies it; every external caller omits it and gets the maps built here.
-export function parseInline(s: string, line: number, sink: RefSink, depth = 0, pairs?: Pairs): Inline[] {
-  if (depth > INLINE_NESTING) {
-    // Pathological nesting (thousands of nested link labels) would overflow the
-    // call stack (R2-7). Degrade the over-deep content to text — emphasis only,
-    // no further link recursion — and flag it; never throw RangeError.
+//
+// `lineEnd` says the text ends where a line of prose ends — a paragraph's or a
+// list item's — so a `\` closing it is a hard break (§5.1).
+export function parseInline(s: string, line: number, sink: RefSink, depth = 0, pairs?: Pairs, lineEnd = false): Inline[] {
+  const tooDeep = (): void => {
     const diags = (sink as unknown as { diags?: Diagnostic[] }).diags;
     if (Array.isArray(diags) && !diags.some((d) => d.code === "inline-nesting-too-deep"))
       diags.push({ severity: "error", code: "inline-nesting-too-deep", message: `inline nesting too deep (max ${INLINE_NESTING})`, line });
-    return emphasize([s]);
+  };
+  if (depth > INLINE_NESTING) {
+    // Pathological nesting (thousands of nested link labels) would overflow the
+    // call stack (R2-7). Degrade the over-deep content to text — emphasis only,
+    // no further link recursion — and flag it; never throw RangeError. The
+    // emphasis there is counted from its own top, so it is bounded too.
+    tooDeep();
+    return emphasize([s], 0, tooDeep);
   }
-  return emphasize(scanAtoms(s, line, sink, depth, pairs ?? pairsOf(s)));
+  let p = pairs;
+  if (p === undefined) {
+    p = pairsOf(s);
+    if (lineEnd) p.lineEnd = true;
+    if (sink.interp !== undefined && s.includes(MARK)) { p.subs = sink.interp; p.ex = expansionOf(s, sink.interp); }
+  }
+  return emphasize(scanAtoms(s, line, sink, depth, p), depth, tooDeep);
 }

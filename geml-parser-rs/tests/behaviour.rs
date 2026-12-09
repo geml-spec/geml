@@ -75,6 +75,62 @@ fn references_resolve_or_say_why() {
     assert_eq!(codes("{{nope}}"), vec!["unknown-metadata-reference:error"]);
 }
 
+/// §5.2: `[[…#…]]` is a reference whatever follows the `#`. What is between
+/// the brackets is trimmed; the fragment is everything after the first `#`
+/// and the document everything before it, neither trimmed where it meets the
+/// `#`. A fragment that is no block address does not resolve.
+#[test]
+fn a_reference_is_whatever_follows_the_hash() {
+    let refs = "[[#a\u{1F600}]] ![[#a b]] [[#a\"b]] [[#a#b]] [[# a]] [[#a[1]x]] [[#a|b]] [[#a `b` *c*]] *x [[#y*]]";
+    assert_eq!(
+        proj(refs),
+        r##"ref("#a😀") " " project("#a b") " " ref("#a\"b") " " ref("#a#b") " " ref("# a") " " ref("#a[1]x") " " ref("#a|b") " " ref("#a `b` *c*") " *x " ref("#y*")"##
+    );
+    assert_eq!(codes(refs), vec!["unresolved-reference:error"; 9]);
+    // What is trimmed is what the reference parser trims: U+FEFF goes, U+0085 stays.
+    assert_eq!(proj("[[#\u{85}]] [[\u{feff}#a\u{feff}]]"), "ref(\"#\u{85}\") \" \" ref(\"#a\")");
+    let docs = "[[ o.geml #p q ]] ![[notes.md# x]] [[a b#c]] [[[#a]]]";
+    assert_eq!(proj(docs), r##"ref("o.geml #p q") " " project("notes.md# x") " " ref("a b#c") " " ref("[#a]")"##);
+    assert_eq!(codes(docs), vec!["unchecked-cross-document-reference:warning"; 4]);
+    // No fragment, no `#`, or a URL scheme before it: text.
+    let text = "[[#]] [[# ]] [[x]] [[a:b#c]] [[o.geml#]] [[ ]] [[#\u{feff}]] ![[#]]";
+    assert_eq!(proj(text), json::quote(text));
+    assert_eq!(codes(text), Vec::<String>::new());
+    // A quote opens a string only where a coordinate step opens, so one in a
+    // fragment closes nothing and hides nothing.
+    assert_eq!(proj("[[#a\"b]] and \"c]] [[#t[\"]]\"]]]"), r##"ref("#a\"b") " and \"c]] " ref("#t[\"]]\"]")"##);
+    // A document that declares the id still has no block at such an address.
+    let d = "=== note {#a}\nx\n===\n\nSee [[#a\u{1F600}]], [[#a b]], ![[#a b]] and [[#a]].\n";
+    assert_eq!(proj(d), r##"block:note "See " ref("#a😀") ", " ref("#a b") ", " project("#a b") " and " ref("#a") ".""##);
+    assert_eq!(codes(d), vec!["unresolved-reference:error"; 3]);
+}
+
+#[test]
+fn csv_data_and_a_record_array_as_a_relation() {
+    // §3.2: a header that names a column twice, and each row of another
+    // width, are reported where they stand.
+    let d = geml::parse("# T\n\n=== data {#d format=csv}\na,b,a\n1,2\n\n1,2,3\n===\n");
+    assert_eq!(d.diagnostics.iter().map(|x| (x.code, x.line)).collect::<Vec<_>>(), vec![("data-parse", 4), ("data-parse", 5)]);
+    assert!(d.diagnostics[0].message.contains("names the column \"a\" twice") && d.diagnostics[1].message.contains("row 1 has 2 cells for a header of 3"));
+    // §7.1: a chart reads a csv body, and a number a record wrote as a string.
+    clean("=== data {#d format=csv}\nm, n\na, 12\nb, 7.5\n===\n\n=== diagram {format=geml-chart data=#d type=bar x=m y=n}\n===\n");
+    clean("=== data {#d format=jsonl}\n{\"m\":\"a\",\"n\":\"12\"}\n===\n\n=== diagram {format=geml-chart data=#d type=bar x=m y=n}\n===\n");
+    assert_eq!(
+        codes("=== data {#d format=csv}\nm, n\na, twelve\n===\n\n=== diagram {format=geml-chart data=#d type=bar x=m y=n}\n===\n"),
+        vec!["chart-non-numeric-value:error"]
+    );
+    // §6.1, §9.2: 1001 records of one distinct key each are 1001 × 1001 cells;
+    // the relation is refused before a cell is built, for a chart and a view.
+    let lines: String = (0..1001).map(|i| format!("{{\"k{i}\":1}}\n")).collect();
+    let data = format!("=== data {{#d format=jsonl}}\n{lines}===\n\n");
+    assert_eq!(codes(&format!("{data}=== diagram {{format=geml-chart data=#d type=bar x=k0 y=k1}}\n===\n")), vec!["table-too-large:error"]);
+    assert_eq!(codes(&format!("{data}=== view {{#v src=#d}}\n===\n")), vec!["table-too-large:error"]);
+    // §3.3: a data block with no value tree here defers the view over it; one
+    // whose body its engine rejected publishes no relation.
+    assert_eq!(codes("=== data {#d format=toml}\na = 1\n===\n\n=== view {#v src=#d}\n===\n"), vec!["data-format-no-engine:warning"]);
+    assert_eq!(codes("=== data {#d}\n{,}\n===\n\n=== view {#v src=#d}\n===\n"), vec!["data-parse:error", "view-source-not-a-relation:error"]);
+}
+
 #[test]
 fn coordinates_on_every_kind_of_block() {
     let data = "=== data {#d}\n{\"a\": [1, {\"b\": null}], \"s\": \"x\"}\n===\n\n";
@@ -439,8 +495,15 @@ fn inline_edges() {
         r##"link("https://x.test" "a") " " img("p.png") " " link("d e" "c")"##
     );
     assert_eq!(proj("[a [b](x.geml)](y.geml)"), r##"link("y.geml" "a [b](x.geml)")"##);
-    assert_eq!(proj("[^not a name] [x](a\nb) [[#a\nb]] [open"), "\"[^not a name] [x](a\\nb) [[#a\\nb]] [open\"");
-    assert_eq!(proj("a \\q b \\"), r##""a \\q b \\""##);
+    // A footnote's id is whatever stands before the first `]` on its line: one
+    // that can name no block is a footnote that does not resolve, never text.
+    assert_eq!(proj("[^not a name] [x](a\nb) [[#a\nb]] [open"), "fn(\"not a name\") \" [x](a\\nb) [[#a\\nb]] [open\"");
+    assert_eq!(proj("[^] [^ ] [^a\nb] [^ a ] [^a[1]]"), "\"[^] [^ ] [^a\\nb] \" fn(\"a\") \" \" fn(\"a[1\") \"]\"");
+    // A `\` that ends a paragraph's last line is a hard break, as one that
+    // ends any other line of it; a heading's text ends at no line end.
+    assert_eq!(proj("a \\q b \\"), r##""a \\q b " br"##);
+    assert_eq!(proj("- item\\\n\npara \\ \n"), r##"ul[li("item" br)] "para \\ ""##);
+    assert_eq!(proj("# Head\\ \n"), r##"h1("Head\\")"##);
     assert_eq!(proj("$ lone and `` lone"), r##""$ lone and `` lone""##);
     assert_eq!(
         proj("[`]` x](y.geml) [$]$ x](z.geml) [\\] x](w.geml)"),

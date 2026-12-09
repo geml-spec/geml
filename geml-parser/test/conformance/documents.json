@@ -304,5 +304,50 @@
     "main": "d.geml",
     "want": "\"See \" ref(\"o.geml#t[1]\") \" and \" ref(\"o.geml#d[\\\"k\\\"]\") \".\" block:view",
     "diagnostics": []
+  },
+  {
+    "name": "a data block's csv or tsv file is read by its extension, and a view derives from it (§3.2, §6.1)",
+    "files": {
+      "a.geml": "=== data {#c src=rows.csv}\n===\n\n=== data {#t src=rows.tsv}\n===\n\n=== view {#v src=#c where=\"n > 1\"}\n===\n",
+      "rows.csv": "k, n\na, 1\nb, 2\n",
+      "rows.tsv": "k\tn\nc\t3\n"
+    },
+    "main": "a.geml",
+    "want": "data([{\"k\":\"a\",\"n\":\"1\"},{\"k\":\"b\",\"n\":\"2\"}]) data([{\"k\":\"c\",\"n\":\"3\"}]) view([\"k\",\"n\"] [\"b\",\"2\"])",
+    "diagnostics": []
+  },
+  {
+    "name": "a line range narrows a csv data file, and the first line it keeps is the header (§3.3)",
+    "files": {
+      "a.geml": "=== data {#d src=rows.csv#L2-3}\n===\n",
+      "rows.csv": "exported 2026\nk, n\na, 1\nb, 2\n"
+    },
+    "main": "a.geml",
+    "want": "data([{\"k\":\"a\",\"n\":\"1\"}])",
+    "diagnostics": []
+  },
+  {
+    "name": "a view derives from a record-array data block in another document, read from that document's directory; one that is no record array there is no relation (§3.3, §6.1)",
+    "files": {
+      "a.geml": "=== view {#v src=sub/b.geml#d order=\"n desc\"}\n===\n\n=== view {#w src=sub/b.geml#cfg}\n===\n",
+      "sub/b.geml": "=== data {#d src=rows.csv}\n===\n\n=== data {#cfg}\n{\"a\": 1}\n===\n",
+      "sub/rows.csv": "k, n\na, 1\nb, 10\n",
+      "rows.csv": "k, n\nz, 0\n"
+    },
+    "main": "a.geml",
+    "want": "view([\"k\",\"n\"] [\"b\",\"10\"] [\"a\",\"1\"]) view([])",
+    "diagnostics": [
+      "view-source-not-a-relation:error"
+    ]
+  },
+  {
+    "name": "a view over a data block that defers in another document defers (§3.3, §6.1)",
+    "files": {
+      "d.geml": "=== view {#v src=o.geml#d}\n===\n",
+      "o.geml": "=== data {#d src=\"https://example.com/a.csv\"}\n===\n"
+    },
+    "main": "d.geml",
+    "want": "block:view",
+    "diagnostics": []
   }
 ]

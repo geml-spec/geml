@@ -79,6 +79,10 @@ pub fn data_format(path: &str) -> Option<&'static str> {
         Some("json")
     } else if p.ends_with(".yaml") || p.ends_with(".yml") {
         Some("yaml")
+    } else if p.ends_with(".csv") {
+        Some("csv")
+    } else if p.ends_with(".tsv") {
+        Some("tsv")
     } else {
         None
     }
@@ -104,8 +108,8 @@ mod tests {
         assert_eq!(window("a\nb\n", Some((2, 3))), Err(2));
         assert_eq!(window("a\nb", None), Ok("a\nb".into()));
         assert_eq!(
-            (data_format("x.JSON"), data_format("x.jsonl"), data_format("x.yml"), data_format("x.csv")),
-            (Some("json"), Some("jsonl"), Some("yaml"), None)
+            (data_format("x.JSON"), data_format("x.jsonl"), data_format("x.yml"), data_format("x.CSV"), data_format("x.tsv"), data_format("x.env")),
+            (Some("json"), Some("jsonl"), Some("yaml"), Some("csv"), Some("tsv"), None)
         );
         let mut h = MapHost::default();
         h.files.insert("src/a.rs".into(), "fn a() {}".into());

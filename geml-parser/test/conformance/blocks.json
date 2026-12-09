@@ -327,5 +327,14 @@
     "name": "table: a separator row over no rows",
     "geml": "=== table {#t}\n|---|:-:|---:|\n===\n",
     "want": "table([\"A\",\"B\",\"C\"])"
-  }
+  },
+  {"name": "a `%%` line is hidden to its end \u2014 U+2028 and U+2029 are no line endings (\u00a70.5)", "geml": "before\n\n%% note\u2029more\u2028still\n\ntext\n", "want": "\"before\" hidden \"text\"", "blocks": "p(\"before\") hidden p(\"text\")"},
+  {"name": "a line is a `%%` line whatever follows the marker: no space, a tab, or indentation before it (\u00a74)", "geml": "a\n%%x\nb\n\n%%\tnote\n\n  %%[link](x)\n\n% %not one\n", "want": "\"a\" hidden \"b\" hidden hidden \"% %not one\"", "blocks": "p(\"a\") hidden p(\"b\") hidden hidden p(\"% %not one\")"},
+  {"name":"a block that is never closed ends with its last line: the document's final line ending begins no line","geml":"=== code\nx\n\n","want":"block:code","blocks":"code(\"x\\n\")","diagnostics":["unterminated-block:error"]},
+  {"name":"a never-closed raw block inside a never-closed flow block, and one with no final line ending","geml":"==== note\n=== code\nx\n","want":"block:note","blocks":"note[code(\"x\")]","diagnostics":["unterminated-block:error","unterminated-block:error"]},
+  {"name":"a never-closed block with nothing after its fence has an empty body","geml":"=== code\n","want":"block:code","blocks":"code(\"\")","diagnostics":["unterminated-block:error"]},
+  {"name":"a heading line that ends with `\\` and has no line after it folds with nothing: the `\\` is dropped","geml":"# Head \\","want":"h1(\"Head\")","blocks":"h1#head(\"Head\")","diagnostics":[]},
+  {"name":"the same at the end of a block's content, and for a heading that carries an attribute object","geml":"=== note\n# Inner {#in}\\\n===\n\n## Last {#l} \\\n","want":"block:note h2(\"Last\")","blocks":"note[h1#in(\"Inner\")] h2#l(\"Last\")","diagnostics":[]},
+  {"name":"a fence line that ends with `\\` and has no line after it opens its block","geml":"=== note {#a}\\","want":"block:note","blocks":"note#a[]","diagnostics":["unterminated-block:error"]},
+  {"name":"a fold goes on through a line that is only `\\`, each fold leaving one space","geml":"# A\\\n\\\nB\n\n# C\\\n\\\n","want":"h1(\"A  B\") h1(\"C\")","blocks":"h1#a-b(\"A  B\") h1#c(\"C\")","diagnostics":[]}
 ]

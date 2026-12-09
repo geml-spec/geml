@@ -147,16 +147,24 @@ function serSeq(ns: Inline[], esc: boolean): string {
 // first; if re-parsing that disagrees with the model (a stray delimiter that
 // would spuriously pair, e.g. text `*lit*`), fall back to escaping. The check is
 // what makes this exact rather than heuristic.
-function serInlines(ns: Inline[]): string {
-  const lazy = serSeq(ns, false);
-  if (JSON.stringify(parseInline(lazy, 0, { refs: [] })) === JSON.stringify(ns)) return lazy;
-  const escaped = serSeq(ns, true);
-  if (JSON.stringify(parseInline(escaped, 0, { refs: [] })) === JSON.stringify(ns)) return escaped;
+//
+// `lineEnd`: the text is a paragraph's or a list item's, where a `\` closing
+// it reads as a hard break (§5.1) — so a text run that ends in one is escaped.
+function serInlines(ns: Inline[], lineEnd = false): string {
+  // A hard break that ends such a text is the `\` ending its last line: the
+  // line end is already there, and a second one after it would be a blank
+  // line — under a list item, one that makes the list loose.
+  const last = lineEnd && ns.length > 0 && ns[ns.length - 1]!.type === "break";
+  const whole = (esc: boolean): string => (last ? serSeq(ns, esc).slice(0, -1) : serSeq(ns, esc));
+  const lazy = whole(false);
+  if (JSON.stringify(parseInline(lazy, 0, { refs: [] }, 0, undefined, lineEnd)) === JSON.stringify(ns)) return lazy;
+  const escaped = whole(true);
+  if (JSON.stringify(parseInline(escaped, 0, { refs: [] }, 0, undefined, lineEnd)) === JSON.stringify(ns)) return escaped;
   // Neither form round-trips on its own. The case this exists for: a text run
   // ending in `!` immediately before an auto-reference re-reads as an inline
   // projection (`!` + `[[` is one atom since §5.3), so the bang has to be escaped
   // even though nothing about the text itself is a metacharacter.
-  return serSeq(ns, true).replace(/!(?=\[\[)/g, "\\!");
+  return escaped.replace(/!(?=\[\[)/g, "\\!");
 }
 
 // ---------------------------------------------------------------------------
@@ -171,7 +179,11 @@ function serList(list: ListBlock, indent: string): string {
     const task = item.checked === undefined ? "" : item.checked ? "[x] " : "[ ] ";
     // A soft-wrapped item (§2.2) serializes as continuation lines aligned under
     // its content, so the emission re-parses to the same item.
-    const [head, ...cont] = serInlines(item.inlines).split("\n");
+    const [first, ...cont] = serInlines(item.inlines, true).split("\n");
+    // An item that is no task but whose text opens like a task marker (it was
+    // written `\[x] …`, or a `{{key}}` brought the brackets in) keeps the
+    // escape: written bare, it came back as a task.
+    const head = item.checked === undefined && /^\[[ xX]\](?:[ \t]|$)/.test(first!) ? "\\" + first : first;
     out.push(indent + marker + task + head);
     const contIndent = indent + " ".repeat(marker.length + task.length);
     for (const l of cont) out.push(contIndent + l);
@@ -250,7 +262,7 @@ function serBlock(b: Block): string {
       const attrs = serAttrs({ id: b.id, classes: b.classes, attrs: b.attrs });
       return "#".repeat(b.level) + " " + serInlines(b.inlines) + (attrs ? " " + attrs : "");
     }
-    case "paragraph": return escBlockStarts(serInlines(b.inlines));
+    case "paragraph": return escBlockStarts(serInlines(b.inlines, true));
     case "hidden": return "%%" + (b.text ? " " + b.text : "");
     case "list": return serList(b, "");
     case "block": return serTypedBlock(b);

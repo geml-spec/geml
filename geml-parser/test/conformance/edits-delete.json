@@ -340,5 +340,18 @@
     "want": {
       "refused": "bad-address"
     }
+  },
+  {
+    "name": "folded head: an element of the value the body holds",
+    "geml": "=== data {#d \\\nformat=json}\n[1, 2]\n===\n",
+    "op": {
+      "verb": "delete",
+      "addresses": [
+        "#d[0]"
+      ]
+    },
+    "want": {
+      "text": "=== data {#d \\\nformat=json}\n[2]\n===\n"
+    }
   }
 ]

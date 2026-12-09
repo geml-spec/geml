@@ -86,6 +86,13 @@ export function looksTabular(text) {
   return true;
 }
 
+// The format a `data` block's source file is read under when it declares
+// none: the one its extension names (§3.2), `json` for any other.
+function dataFormatOf(src) {
+  const ext = /\.([a-z0-9]+)$/i.exec(src)?.[1]?.toLowerCase();
+  return ext === "jsonl" || ext === "csv" || ext === "tsv" ? ext : "json";
+}
+
 // The data-block twin of looksTabular: only inline what the declared format
 // actually accepts, so an HTML error page never lands inside a data body.
 function parsesAsData(text, fmt) {
@@ -96,6 +103,9 @@ function parsesAsData(text, fmt) {
     if (lines.length === 0) return false;
     try { for (const l of lines) JSON.parse(l); return true; } catch { return false; }
   }
+  // §3.2: delimited text has no grammar to fail, so it is judged as a table's
+  // file is — an HTML error page or a JSON error body is not it.
+  if (fmt === "csv" || fmt === "tsv") return looksTabular(body);
   return false; // engine-less formats stay external — the parser would not verify them anyway
 }
 
@@ -113,6 +123,18 @@ export function fenceFor(base, body) {
     if (/^=+$/.test(t) && t.length >= n) n = t.length + 1;
   }
   return "=".repeat(n);
+}
+
+// A labeled fence — `=== #id`, a `=` run of any length and an id — closes its
+// block WHATEVER the opening fence's length (§3), so no fence fenceFor can pick
+// keeps such a line inside the block. A fetched body holding a line of that
+// shape is therefore not inlined at all: with `=== #d` in a csv read for
+// `=== data {#d src=…}`, everything after that line became blocks of the host
+// document — a heading, a link, an `embed` the host never wrote. The block
+// stays external and the page shows its placeholder.
+const LABELED_CLOSE_LINE = /^={3,}[ \t]*#\S+[ \t]*$/m;
+export function holdsLabeledClose(body) {
+  return LABELED_CLOSE_LINE.test((body || "").replace(/\r\n?/g, "\n"));
 }
 
 // resolveUrl(src) -> absolute URL string. fetchText(url) -> Promise<string|null>
@@ -140,8 +162,8 @@ export async function inlineSrcTables(raw, resolveUrl, fetchText) {
     // Which engine will read the inlined body: an explicit format= wins,
     // else the source extension names it (mirroring the parser's rule).
     const declared = findFormat(m[3]);
-    const fmt = declared ?? (type === "data" ? (/\.jsonl$/i.test(src.value) ? "jsonl" : "json") : null);
-    const usable = text != null && text.trim() !== ""
+    const fmt = declared ?? (type === "data" ? dataFormatOf(src.value) : null);
+    const usable = text != null && text.trim() !== "" && !holdsLabeledClose(text)
       // A `view` over a data file carries the same tabular text a `table` does,
       // so it is judged the same way; `parsesAsData` is the `data` block's test.
       && (type === "table" || type === "view" ? true : parsesAsData(text, fmt));

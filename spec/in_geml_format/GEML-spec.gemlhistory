@@ -4,12 +4,12 @@
 profile           = "geml-history/v1"
 history-of        = "GEML-spec.geml"
 geml-version      = "1.0"
-current           = "20261105T073713Z-d7f5e7a8"
+current           = "20261209T100901Z-9fb228fa"
 keyframe-interval = 10
 ===
 
 # Committed-current mirror (always present):
-===== history-keyframe {id="20261105T073713Z-d7f5e7a8" hash="sha256:d7f5e7a8f94bab6fbe9366f2f901fad648fc2439e53aeded64bdb7a5bb9c07df"}
+===== history-keyframe {id="20261209T100901Z-9fb228fa" hash="sha256:9fb228fa49106516fbe24b6a5eb59d7d62eb7b7a8ab4166e53613851fa1bbdb5"}
 # GEML — General Expressive Markup Language
 
 *English | [中文](GEML-spec_CN.geml)*
@@ -105,7 +105,10 @@ A **line ending** is a line feed (U+000A), a carriage return (U+000D) not
 followed by a line feed, or a carriage return followed by a line feed.
 
 A **line** is a sequence of zero or more characters other than U+000A and
-U+000D, followed by a line ending or by the end of the input.
+U+000D, followed by a line ending or by the end of the input. The line ending
+that ends the input begins no further line: `a` followed by U+000A is one
+line, not that line and an empty one — so the body of a block that is never
+closed (`unterminated-block`, Appendix A.1) ends with its last line.
 
 A **blank line** is a line containing no characters, or containing only spaces
 (U+0020) and tabs (U+0009).
@@ -373,7 +376,9 @@ unfenced-block = heading | list | paragraph | comment-line ;
 heading        = "#" , { "#" } , SP , text , [ SP , attrs ] , NL ; (* 1 to 6 #s *)
 paragraph      = text-line , { text-line } ;
 text-line      = LINE ;                       (* non-empty line not matching an interruption rule *)
-comment-line   = indent , "%%" , [ SP , text ] , NL ; (* §4: kept, never rendered *)
+comment-line   = indent , "%%" , [ SP ] , [ text ] , NL ; (* §4: kept, never rendered;
+                                                           the SP is optional, so
+                                                           `%%x` is one as `%% x` is *)
 
 list           = item , { item | blank-line } ;
 item           = indent , marker , gap , [ task ] , text , NL , { continuation } ;
@@ -462,7 +467,11 @@ A line of three or more backticks opens nothing — GEML has one code block,
 them from the scan above: no fence, heading, list or `%%` line inside is a
 construct there, and the region stays what it already was, flow text — a blank
 line inside the pair still ends a paragraph, because the shield suppresses the
-recognition of constructs, not the paragraph break. The shield
+recognition of constructs, not the paragraph break. A pair is an **opening
+line** — indentation, a run of three or more backticks, then text that holds no
+backtick (what Markdown calls an info string) — and the first later line of the
+body that is nothing but a run of backticks **at least as long**; a shorter
+run, and a run with text after it, close nothing. The shield
 is what keeps an example from becoming a definition — a block written inside a
 Markdown fence to SHOW the syntax would otherwise take an id, enter the
 document’s address space and be rewritten by an editing tool, and nothing would
@@ -486,10 +495,10 @@ parses it into the block's **value**, and a body the engine rejects is a build
 
 - `format=` selects a surface syntax *within* this one model. Admission to
   the registry requires the syntax to be **self-describing** — the bytes
-  alone determine the value, with no dialect parameters. Delimited text fails
-  this (delimiter, header presence and quoting are parameters, and they are
-  only meaningful against a column model), which is why `csv`/`tsv` are
-  `table` formats (§6), not `data` formats.
+  alone determine the value, with no dialect parameters. Delimited text is
+  admitted in one fixed reading (`csv` and `tsv`, below); the parameters a
+  delimited file may need — another delimiter, no header row — are a
+  `table`'s (§6), never a `data` block's.
 - `json` — the default — the body MUST parse as one JSON value. The default
   follows a registry-wide rule: when a model has an isomorphic canonical
   syntax, that syntax is the default (`table` → the pipe form). JSON is the
@@ -500,6 +509,22 @@ parses it into the block's **value**, and a body the engine rejects is a build
   is the record-stream form: because a document is a flat sequence of blocks,
   a complete `data` block appended at end-of-file is a valid continuation of
   any document — jsonl's blind-append ergonomics, with ids and verification.
+- `csv` and `tsv` — delimited text, read as a table's data form reads it (§6)
+  with nothing to set: every non-blank body line is a row, split on `,`
+  (`csv`) or on a tab (`tsv`) and on nothing else, and a cell's text is what
+  lies between two delimiters with its leading and trailing whitespace
+  removed. The first row is the header. The block's value is the sequence of
+  the rows after it, each a map from every header cell's text to that row's
+  cell in the same position, and every such value is a **string**, whatever
+  it spells: `12` is the string `12`, and an empty cell is the empty string.
+  A body with no row after its header, or with no row at all, is the empty
+  sequence. A header that names two columns alike is a `data-parse` error,
+  and so is each row that has not exactly as many cells as the header, each
+  naming its line: a map holds a key once, and a value tree is never padded.
+  `header=` and `delim=` are a table's attributes (§6) and no part of this
+  reading — a file that needs either is a table. The same bytes in a `table`
+  are cells of inline content; here they are values, and no markup in them
+  is read.
 - The value tree keeps I-JSON's limits whichever engine reads the body: no map
   holds the same key twice (keys compared after their escapes are read), no
   string or key holds a lone surrogate, and a number is its nearest IEEE 754
@@ -517,7 +542,7 @@ parses it into the block's **value**, and a body the engine rejects is a build
 - `src=` names the block's content externally, under the same one-source
   discipline tables have (§6): exactly one of `src=` and an inline body —
   both is an **error**. The file's extension names its format —
-  `.json`/`.jsonl`/`.yaml`/`.yml`, or an extension an engine supplied for
+  `.json`/`.jsonl`/`.yaml`/`.yml`/`.csv`/`.tsv`, or an extension an engine supplied for
   the run claims (below); an explicit `format=` still wins over it. An
   extension nothing claims leaves the block without a value tree, as a format
   without an engine does. An `http(s)` source is
@@ -543,7 +568,8 @@ parses it into the block's **value**, and a body the engine rejects is a build
     `- key: value` and `- - item`; plain, single-quoted and double-quoted
     scalars; the `|`, `|-`, `>` and `>-` block scalars; comments; a leading
     `---` and a trailing `...`; and `[]` / `{}` as the empty sequence and the
-    empty map.
+    empty map. A document MAY be one scalar — or `[]`, or `{}` — on a single
+    line, as a JSON body may be one value.
   - the **core schema** of YAML 1.2 for plain scalars: `null`, `~` and an
     empty value are null; `true`/`false` are booleans; its integer and float
     forms (including `+80`, `0x1f`, `0o17`, `.5`) are numbers; everything
@@ -551,7 +577,9 @@ parses it into the block's **value**, and a body the engine rejects is a build
     readings MUST NOT be applied.
   - anything else — anchors, aliases, tags, merge keys, a second document,
     flow collections other than `[]` and `{}`, `.inf` and `.nan` (this value
-    domain has no infinity and no NaN), and a tab used for indentation — is
+    domain has no infinity and no NaN), a scalar that opens with a quote and
+    is not closed on its line or has text after its closing quote, and a tab
+    used for indentation — is
     outside the subset. A processor MAY read further into YAML, but a
     document that relies on more than the subset is NOT portable, and a
     processor that does not read it MUST report a parse **error** rather than
@@ -568,12 +596,13 @@ parses it into the block's **value**, and a body the engine rejects is a build
   (`godot-scene/connection-node-missing`), so none can be mistaken for a code
   Appendix A assigns. Its format name MUST NOT be one this registry defines,
   and two engines in one run MUST NOT claim the same name or extension.
-- **Portability.** `json` and `jsonl` read the same in every conforming
-  processor, and the `yaml` subset in every processor that has a `yaml` engine.
+- **Portability.** `json`, `jsonl`, `csv` and `tsv` read the same in every
+  conforming processor, and the `yaml` subset in every processor that has a
+  `yaml` engine.
   `toml` and `edn` have no reading this specification defines: a processor
   that ships an engine for one reads it its own way, and another processor
   finds a raw body and a warning, or a different value. A document whose value
-  must read the same in every processor keeps it in `json` or `jsonl`. A
+  must read the same in every processor keeps it in one of those four. A
   format an engine supplied for the run reads is read only where that engine
   is supplied: elsewhere the block has no value tree, `data-format-no-engine`
   says why, and what addresses it defers.
@@ -588,7 +617,8 @@ parses it into the block's **value**, and a body the engine rejects is a build
   respectively. A body in any other format is byte-preserved like any raw
   body, **including one the processor parsed**: re-emitting a `yaml` body
   from its value would rewrite the document's bytes into JSON.
-- A `data` block whose value is a **record array** may feed a chart — §7.1.
+- A `data` block whose value is a **record array** — a non-empty sequence of
+  maps — may be a `view`'s source (§6.1) and may feed a chart (§7.1).
 
 ### 3.3 Source routes
 
@@ -845,12 +875,23 @@ exactly when the slice is itself a value.
   normative. Single pass: a substituted value is never rescanned, so a value that
   itself reads `{{other}}` produces those six characters literally — there is no
   nesting to resolve, and therefore no cycle to detect (`a = "{{b}}"` with
-  `b = "{{a}}"` terminates, yielding the literal text). Flow text: `{{key}}` in an
-  attribute value is NOT interpolated — `caption="{{title}}"` is the literal
-  string — which is also why a heading's derived id (above) is stable.
+  `b = "{{a}}"` terminates, yielding the literal text). Nor is it rescanned
+  for anything else: the value is literal text, and no character of it is
+  markup, an escape or a delimiter. A value `*x*` is those three characters,
+  one that reads `[t](u)` is no link, and one holding `]` or `)` closes
+  nothing; a delimiter run beside it flanks against the braces that were
+  written. Flow text: a `{{key}}` is read wherever it stands in it — in a
+  link's text and its destination, an image's alt and its source, a
+  reference's target and a footnote's id, which each carry the value as part
+  of what they are (`[docs](https://example.test/{{version}}/)`). A list
+  item's task marker is read from the text as written, so a value that reads
+  `[x]` marks nothing. `{{key}}` in an attribute value is NOT interpolated —
+  `caption="{{title}}"` is the literal string, as is one in the attribute
+  object after a link or an image — which is also why a heading's derived id
+  (above) is stable.
 - The `hidden` flag marks a block as part of the document and
   fully reference-checked, but **not rendered** — e.g. a source table that only
-  feeds a chart. A `%%` line is a hidden, raw, never-rendered author note. The division of labor is: use `hidden` for structured content that participates in the document model (data sources, reusable fragments) but should remain invisible; use `%%` for throwaway comments that do not participate in the document model. Note that `%%` is only recognized as a comment at block positions (top-level or inside the body of a `flow` block). Inside a `raw` block body, `%%` lines are preserved exactly as-is and are not treated as comments.
+  feeds a chart. A `%%` line is a hidden, raw, never-rendered author note. A line is one when `%%` is the first thing after its indentation, whatever follows the marker: `%%note` is a comment line as `%% note` is, and one space or tab directly after the marker is not part of the note. The division of labor is: use `hidden` for structured content that participates in the document model (data sources, reusable fragments) but should remain invisible; use `%%` for throwaway comments that do not participate in the document model. Note that `%%` is only recognized as a comment at block positions (top-level or inside the body of a `flow` block). Inside a `raw` block body, `%%` lines are preserved exactly as-is and are not treated as comments.
 - Attribute order is insignificant; the recommended order is `#id`, then
   `.class`, then `key=val`. A NAME therefore MUST NOT be written twice in one
   attribute object: a repeat is precisely what would make order significant.
@@ -866,7 +907,9 @@ exactly when the slice is itself a value.
   long attribute objects (e.g., table schemas) can be split for readability. Folding repeats
   while each continued line also ends with `\`, and stops after the first one
   that does not; the folded result is the logical line the grammar of §3.1
-  parses. Only fence and heading lines fold: a `\` ending a line of prose is a
+  parses. A fence or heading line that ends with `\` and has no line after it
+  in its content folds with nothing: the `\`, and the White_Space before it,
+  are dropped. Only fence and heading lines fold: a `\` ending a line of prose is a
   hard break (§5.1), and a `\` ending a line inside a block body is body text.
 
 
@@ -922,6 +965,28 @@ Internal and cross-document references are validated at build time.
 - External link options go in the attribute object:
   `[text](url){rel=nofollow target=_blank}`.
 - An unresolved `#id`, `other.geml#id`, or `[^id]` is a build **error**.
+- **`[[…]]` with a fragment is a reference, whatever the fragment.** The text
+  between `[[` and `]]`, trimmed, is a target when it holds a `#` with
+  something after it: `[[#x]]`, `[[other.geml#x]]`. What follows the `#` need
+  not be a NAME for the form to be a reference: `[[#my id]]` can name no block,
+  so it is a reference that does not resolve — an error, never literal text.
+  The same holds for an inline projection `![[…]]`.
+- **A reference's target is on one line.** The `]]` that closes a `[[` stands
+  on the same line. Inside the target brackets nest, so a coordinate's steps
+  stay in it, and the quoted string that opens a step (`["…"]`) runs to its
+  closing `"` whatever it holds: in `[[#d["a]"]]]` the first `]` is the key's.
+  A `[[` that no `]]` closes this way is literal text.
+- **`[^…]` is a footnote reference, whatever the id.** The text between `[^`
+  and the first `]` on the same line, trimmed, is the id when it is not empty:
+  `[^note]`. It need not be a NAME: `[^my note]` can name no block, so it is a
+  footnote reference that does not resolve — `unresolved-footnote`, never
+  literal text. With nothing between them (`[^]`, `[^ ]`), or with no `]` on
+  the line, the `[^` is literal text.
+- **A `\` that ends a line of prose is a hard break**, the last line of a
+  paragraph or of a list item included: `done\` at a paragraph's end is `done`
+  and a break. Only a line end makes one: a `\` with a space after it is a
+  backslash, and so is one that closes a heading's text (a heading line that
+  ends with `\` folds, §4) or a table cell's, which stand at no line end.
 - **A fragment is read as a block id only when the target is a `.geml`
   document.** In `page.html#sec` or `notes.md#sec` the fragment belongs to that
   format — an element id, a forge's heading slug — and a GEML build neither
@@ -1017,9 +1082,12 @@ parse to every input.
    A `$` directly followed by another `$`, or with no `$` after it, opens
    nothing and is literal, and scanning resumes after it: `$$` is two dollar
    signs, and `$$x$` is a dollar sign before the math `x`.
-2. Metadata interpolations (`{{key}}`); replaced with the scalar value.
+2. Metadata interpolations (`{{key}}`); replaced with the scalar value, which is literal text (§4).
 3. Images (`![alt](src)`), links, auto-refs (`[[#id]]`), inline projections (`![[#id]]`), and footnote refs (`[^id]`); a link or
-   ref MUST NOT nest inside another link or ref. A link's text and an image's
+   an auto-ref never nests inside a link: in a link's text `[…](…)` and
+   `[[…]]` are literal text, so of links written one inside another the
+   outermost is the link — while an image, an inline projection and a
+   footnote ref are read there. A link's text and an image's
    alt run from the `[` to the `]` that balances it, counting only the brackets
    item 1 leaves outside a code span, inline math and a backslash escape —
    CommonMark's rule, those atoms binding tighter than link text: ``[a`]`b](x)``
@@ -1159,7 +1227,9 @@ fences and all — is a paragraph.* The example resolves to:
   data `format` it is ignored, with an `ignored-table-delimiter` warning.
 - **Cell text** — a cell's text is what lies between its delimiters, with leading
   and trailing whitespace — the Unicode `White_Space` property, as in §4 —
-  removed.
+  removed. A cell whose text is written as §4 writes a number holds that
+  number, and a number is finite: text that spells one past binary64's range
+  (`1e3080`) is text, and sorts, sums and compares as text.
 - **Row width** — a table has as many columns as its header row has cells, or,
   with no header, as its widest row has. A body row with more cells is cut to
   that width and one with fewer is padded with empty cells; either is a
@@ -1201,7 +1271,12 @@ warning like any other misplaced key (§8.2).
 
 - **Computed columns** — `compute` lists one or more `Name = expr` formulas
   separated by `;`. Each `expr` is evaluated once per data row over `+ - * / ( )`
-  and unary `-` (with `*`/`/` binding tighter than `+`/`-`, left-associative).
+  and unary `-` and `+` (with `*`/`/` binding tighter than `+`/`-`,
+  left-associative). A number in a formula is written as §4 writes one, its
+  sign aside: digits with an optional fraction, or a fraction alone, and an
+  optional exponent (`1.5`, `.5`, `1e3`). A run of digits and dots that is no
+  such number (`1.2.3`), or one past binary64's range (`1e400`), is an error
+  in the formula.
   When encountering empty or non-numeric cells, row-level computation treats them as `0` to allow the formula to complete, and MUST report each substituted cell as a `compute-non-numeric-cell` warning: the total is still produced, but a reader is told which cell it rests on rather than being handed a silently wrong number. Conversely, when evaluating aggregate functions, `count` tallies all non-empty cells, while the others (like `sum` or `avg`) skip non-numeric cells (they do not count towards the total or denominator). Columns are referenced by header name — quoting
   names with spaces in single quotes, e.g. `'Unit Price'` — or by spreadsheet
   letter (`A`, `B`, …, `AA` the 27th). A formula MAY reference an earlier computed column (above,
@@ -1253,8 +1328,9 @@ warning like any other misplaced key (§8.2).
 A `view` publishes a relation **derived** from another one. It takes **no body**
 — a body alongside `src=` is an error — and a **required `src=`** naming a data
 file (`rows.csv`), a block in this document (`#tickets`), or a block in another
-(`other.geml#tickets`). A `src=` that resolves to a block which is neither a
-`table` nor a `view` is an error: it publishes no relation to derive from. A data
+(`other.geml#tickets`). The block is a `table`, a `view`, or a `data` block
+whose value is a record array (below); a `src=` that resolves to any other
+block is an error: it publishes no relation to derive from. A data
 file is read as a table's `src=` reads one (§6): a local file at build time —
 `tsv` when its suffix is `.tsv`, `csv` otherwise, its first row the header — a
 remote `http(s)` one at render time; one that cannot be resolved or names
@@ -1276,9 +1352,12 @@ and none of its other attributes is applied.
   is an error: one aggregate row over every row is `summary=`. On a grouping
   view `compute=` is per **input** row, so an aggregate formula there is an
   error naming `aggregate=`.
-- **The `where=` expression** compares a column against a number or a
+- **The `where=` expression** compares a column against a number — written
+  as §4 writes one, sign and exponent included: `n > -1`, `n < +2.5e3` — or a
   single-quoted string with `= != < <= > >=`, combined with `not`, `and`, `or`
-  (in that precedence) and parentheses. A column name may be single-quoted when
+  (in that precedence) and parentheses. The sign stands directly before its
+  digits — `n > - 1` is an error — and the number is finite: `n < 1e400` is an
+  error, not an infinity for every cell to be compared against. A column name may be single-quoted when
   it carries spaces. A cell that is not a number never matches a numeric
   comparison, which is data rather than a diagnostic — but a numeric comparison
   against a column holding **no** numeric value at all is an error, because the
@@ -1336,6 +1415,24 @@ underneath. A `compute=` that defines a column the source already publishes is
 legal and earns a `shadowed-source-column` warning; the source's column is then
 unreachable in this block.
 
+**A record array is a relation.** A `data` block whose value is a **record
+array** — a non-empty sequence of maps (§3.2) — reads as a table: its columns
+are the records' keys, each where the body first writes it — a `csv` body's
+header, left to right — and each record is one body row. A cell's text is the
+value the record holds under that column's key — a string as it stands, a
+number or a boolean as JSON writes it, a map or a sequence as its JSON text
+with no whitespace and each map's keys in UTF-16 code unit order — and is
+empty for `null` and for a key the record lacks. That text is plain: it is
+never read as inline content. A cell holds a number when its value is a
+number, and when its value is a string that, leading and trailing whitespace
+aside, a table cell would read as a number (§6) — so the strings a `csv` body holds filter,
+order, aggregate and chart as the same file's cells would in a `table`. The
+relation holds to `table-cells` (§6) as any other. A `data` block that has no
+value tree in this run — a remote source, a format without an engine (§3.2) —
+defers the view, as a remote table does (§3.3); one whose body its engine
+rejected, or whose value is anything but a record array, is no relation, and
+the `src=` naming it is the error above.
+
 **Chaining terminates.** A view MAY be another view's `src=`, which is how
 filtering groups (SQL's `HAVING`), a re-sort or a second projection are spelled.
 A `src=` chain that returns to where it started is an error naming every view in
@@ -1380,8 +1477,9 @@ naming a block in this document; or `doc.geml#id` naming a block in another
 document. The processor MUST resolve the reference and supply a **table
 model** to the renderer. A `table` block contributes its model (computed
 columns included); a `data` block (§3.2) whose value is a **record array**
-— a non-empty sequence of maps — contributes a table model by projecting
-record keys to columns in first-seen order. Every column the chart
+— a non-empty sequence of maps — contributes the relation §6.1 reads from
+one: record keys as columns in first-seen order, and a string that spells a
+number a number. Every column the chart
 references MUST be present with a scalar value in every record; columns the
 chart does not reference may hold anything. A dangling reference, a target
 of none of these forms, or a record violating the rule is a build
@@ -1933,7 +2031,7 @@ holds facts and derives nothing.
 | `view-missing-src` | error | A `view` carries no `src=`. A view is declared by its source and its attributes alone, so there is nothing for it to derive from. |
 | `view-src-and-body` | error | A `view` carries a body. Its content is its source's, and a body alongside `src=` is the same error a table's is (§6). |
 | `table-source-is-block` | error | A `table`'s `src=` names a block rather than a data file. A block target is another block's output, and a table holding facts someone else derived is what `view` is for. |
-| `view-source-not-a-relation` | error | A view's `src=` names a block that is neither a `table` nor a `view`, so it publishes no relation to derive from. |
+| `view-source-not-a-relation` | error | A view's `src=` names a block that is not a `table`, a `view`, or a `data` block whose value is a record array (§6.1), so it publishes no relation to derive from. |
 | `view-source-cycle` | error | A view's chain of `src=` references meets a cycle: it returns to a view already on it. Each such view is reported — the cycle's own and each whose chain runs into it — because none of them can be resolved (§9.3), and each is empty (§6.1). |
 | `view-source-too-deep` | error | A chain of views is more than `chain-depth` long (§9.2) — the bound a nested `embed` has (§9.3). Each view past the bound is reported and is empty (§6.1). |
 | `view-where-error` | error | A `where=` expression is not a comparison the grammar defines — an unclosed quote, a missing right-hand value, a column where an operator belongs, or a name no column carries. |
@@ -1982,7 +2080,7 @@ holds facts and derives nothing.
 === table
 | Code | Severity | Condition |
 |------|----------|-----------|
-| `data-parse` | error | The body does not parse under the declared `format=` — not one JSON value (`json`), a non-blank line that is not one JSON value (`jsonl`), or a file an engine supplied for the run rejects — or what it parses to breaks the value tree's limits (§3.2): a key twice in one map, a lone surrogate, a number past binary64's range, a sequence or map inside `data-depth` others (§9.2). The diagnostic names the offending line. |
+| `data-parse` | error | The body does not parse under the declared `format=` — not one JSON value (`json`), a non-blank line that is not one JSON value (`jsonl`), a header that names two columns alike or a row whose cell count is not the header's (`csv`, `tsv`), or a file an engine supplied for the run rejects — or what it parses to breaks the value tree's limits (§3.2): a key twice in one map, a lone surrogate, a number past binary64's range, a sequence or map inside `data-depth` others (§9.2). The diagnostic names the offending line. |
 | `inexact-number` | warning | A number in a `data` body or a `meta` value does not read back as written: its nearest binary64 value, written the shortest way, is another number — an integer past 2^53, more significant digits than binary64 holds, a magnitude below its smallest (§3.2). The value is that binary64; one that must keep every digit belongs in a string. |
 | `unknown-data-format` | warning | The `format=` value is not in the data format registry. The body is kept raw and not verified. |
 | `data-format-no-engine` | warning | The block's format has no engine in this run: `format=` names a RESERVED format (`yaml`, `toml`, `edn`) the processor ships no engine for, or `src=` names a file whose extension no engine claims (§3.2). The body or file is kept raw and not verified — never guessed at — and a coordinate into the block defers rather than resolving. |
@@ -2045,7 +2143,7 @@ GEML has three syntactic positions:
 | `=== math` | typed | raw | §3 |
 | `=== table` | typed | raw: pipe grid or `format=` data | §6 |
 | `=== view` | typed | no body; `src=` names the relation it derives from | §6.1 |
-| `=== data` | typed | raw: `format=` value tree (`json` default, `jsonl`; `yaml`/`toml`/`edn` reserved) | §3.2 |
+| `=== data` | typed | raw: `format=` value tree (`json` default, `jsonl`, `csv`, `tsv`; `yaml`/`toml`/`edn` reserved) | §3.2 |
 | `=== diagram` | typed | raw: external DSL | §7 |
 | `=== embed` | typed | raw (body unused); `src=` names the content | §3, §6 |
 | `=== note` | typed | flow | §3 |
@@ -2082,10 +2180,10 @@ Eight attribute keys carry references; all of them are validated (Appendix A):
 | Key | Host block | Target | Defined in |
 |-----|------------|--------|------------|
 | `src=` | `table` | where the data comes from: a data file (`csv`/`tsv`, document-relative path or `http(s)` URL). A block target is an error naming `view`. | §6 |
-| `src=` | `view` | the relation it derives from, in three forms: a data file (`csv`/`tsv`), `#id` naming a `table` or `view` in this document, or `doc.geml#id` naming one in another. | §6.1 |
+| `src=` | `view` | the relation it derives from, in three forms: a data file (`csv`/`tsv`), `#id` naming a `table`, a `view` or a record-array `data` block (§3.2) in this document, or `doc.geml#id` naming one in another. | §6.1 |
 | `data=` | `diagram` (`geml-chart`) | where the data comes from, in the same three forms a table's `src=` takes: a data file (`csv`/`tsv` standing for the anonymous table it describes; a local `.json`/`.jsonl` for the anonymous record source), `#id` in this document, or `doc.geml#id` in another — naming a `table`, or a record-array `data` block (§3.2). | §6, §7.1 |
 | `schema=` | `data` | a block (`#id`) or a GEML document (`doc.geml[#id]`) holding a schema; reference-checked only | §3.2 |
-| `src=` | `data` | the block's external content: a file whose extension names its format — `.json`/`.jsonl`/`.yaml`/`.yml`, or one an engine supplied for the run claims — taking the same route syntax as a code source (a line range MAY narrow it, which is how a window of a jsonl log is addressed); document-relative or `http(s)` (render-time) | §3.2 |
+| `src=` | `data` | the block's external content: a file whose extension names its format — `.json`/`.jsonl`/`.yaml`/`.yml`/`.csv`/`.tsv`, or one an engine supplied for the run claims — taking the same route syntax as a code source (a line range MAY narrow it, which is how a window of a jsonl log is addressed); document-relative or `http(s)` (render-time) | §3.2 |
 | `src=` | `code` | the code the block shows: a source file, optionally narrowed to a line range — `<path>[#L<start>[-<end>]]`, 1-based and inclusive. Document-relative, or relative to the resolution root (`--root`); an `http(s)` route is fetched at render time. A range the file no longer has is an error. | §3.3 |
 | `src=` | `embed` | the content the block stands for: a document, optionally with a fragment | §3 |
 | `src=` | `diagram` (`geml-code-graph`) | a GEML document | §7 |
@@ -2131,6 +2229,995 @@ for a block or a section, the three granularities are a scalar, a phrase, and
 a block.
 
 =====
+
+=== history-revision {id="20261209T100901Z-9fb228fa" parent="20261209T093507Z-ea752287" summary="four readings settled on 12-09: a value is text, a line end is where a hard break is, a footnote whatever its id, the fold with nothing" hash="sha256:9fb228fa49106516fbe24b6a5eb59d7d62eb7b7a8ab4166e53613851fa1bbdb5" newline="lf"}
+delete @f0c73d7a
+delete @8448a69a
+delete @6c96ecd4
+insert <- blob:b259 after @1175ac6e
+insert <- blob:b260 after #table-4
+insert <- blob:b261 after @055fd030
+===
+
+=== history-blob {#b259 lang=geml}
+  Interpolation is a **single pass over flow text**, and both halves of that are
+  normative. Single pass: a substituted value is never rescanned, so a value that
+  itself reads `{{other}}` produces those six characters literally — there is no
+  nesting to resolve, and therefore no cycle to detect (`a = "{{b}}"` with
+  `b = "{{a}}"` terminates, yielding the literal text). Flow text: `{{key}}` in an
+  attribute value is NOT interpolated — `caption="{{title}}"` is the literal
+  string — which is also why a heading's derived id (above) is stable.
+- The `hidden` flag marks a block as part of the document and
+  fully reference-checked, but **not rendered** — e.g. a source table that only
+  feeds a chart. A `%%` line is a hidden, raw, never-rendered author note. A line is one when `%%` is the first thing after its indentation, whatever follows the marker: `%%note` is a comment line as `%% note` is, and one space or tab directly after the marker is not part of the note. The division of labor is: use `hidden` for structured content that participates in the document model (data sources, reusable fragments) but should remain invisible; use `%%` for throwaway comments that do not participate in the document model. Note that `%%` is only recognized as a comment at block positions (top-level or inside the body of a `flow` block). Inside a `raw` block body, `%%` lines are preserved exactly as-is and are not treated as comments.
+- Attribute order is insignificant; the recommended order is `#id`, then
+  `.class`, then `key=val`. A NAME therefore MUST NOT be written twice in one
+  attribute object: a repeat is precisely what would make order significant.
+  A class, a `key=val` and a bare flag all write the same NAME — a flag IS
+  `key=true` — so `{.link link=http://x link}` writes `link` three times and is
+  a `duplicate-name` **error** (Appendix A). `#id` is the primary key and does
+  not take part: `{#a .a}` is one id and one class, the same way `id` and
+  `class` are separate attributes in HTML.
+- **Line continuation:** A typed block fence (`===`) or heading (`#`) line ending
+  with a backslash `\` continues its attribute object onto the next line. The
+  backslash, the newline and the White_Space on either side of them become a
+  single space, so the continued line's indentation never reaches a value, and
+  long attribute objects (e.g., table schemas) can be split for readability. Folding repeats
+  while each continued line also ends with `\`, and stops after the first one
+  that does not; the folded result is the logical line the grammar of §3.1
+  parses. Only fence and heading lines fold: a `\` ending a line of prose is a
+  hard break (§5.1), and a `\` ending a line inside a block body is body text.
+
+
+===
+
+=== history-blob {#b260 lang=geml}
+- External link options go in the attribute object:
+  `[text](url){rel=nofollow target=_blank}`.
+- An unresolved `#id`, `other.geml#id`, or `[^id]` is a build **error**.
+- **`[[…]]` with a fragment is a reference, whatever the fragment.** The text
+  between `[[` and `]]`, trimmed, is a target when it holds a `#` with
+  something after it: `[[#x]]`, `[[other.geml#x]]`. What follows the `#` need
+  not be a NAME for the form to be a reference: `[[#my id]]` can name no block,
+  so it is a reference that does not resolve — an error, never literal text.
+  The same holds for an inline projection `![[…]]`.
+- **A reference's target is on one line.** The `]]` that closes a `[[` stands
+  on the same line. Inside the target brackets nest, so a coordinate's steps
+  stay in it, and the quoted string that opens a step (`["…"]`) runs to its
+  closing `"` whatever it holds: in `[[#d["a]"]]]` the first `]` is the key's.
+  A `[[` that no `]]` closes this way is literal text.
+- **A fragment is read as a block id only when the target is a `.geml`
+  document.** In `page.html#sec` or `notes.md#sec` the fragment belongs to that
+  format — an element id, a forge's heading slug — and a GEML build neither
+  resolves nor reports it. The target document must still exist; only the part
+  after `#` is left to the format that defines it.
+- A footnote reference points to any block with a matching `#id` (typically a `note` block). The renderer may use this to present it as a document footnote.
+- An inline projection `![[#id]]` MUST resolve to a `text` block — or a block of
+  a type a vocabulary declares to hold prose as `text` does (§8.6) — whose body is
+  exactly one non-empty paragraph, `%%` lines aside: the projection inserts that
+  paragraph's inlines at the projection site. A coordinate naming one value or a
+  whole row is the other inline target (below). Targeting a heading, a stretch
+  of prose (§4), any other block type, or a `text` block whose body holds
+  anything more is the `inline-transclusion-not-inline` error (Appendix A). For
+  block-level content use `=== embed {src=#id}` instead.
+- *Note (non-normative):* backlinks and graph views are a derived inverted index
+  over resolved references; GEML adds no syntax for them.
+
+===
+
+=== history-blob {#b261 lang=geml}
+1. Backslash escapes (`\` + ASCII punctuation → that literal character; `\` at
+   line end → hard break), code spans, and inline math; their contents are not
+   parsed further. A code span opens at a run of *n* backticks and closes at
+   the next run of **exactly** *n* backticks — CommonMark's rule: a run of any
+   other length inside it is content, which is how a span carries a backtick
+   (``` ``a`b`` ``` is one span, and ``` `a``b` ``` is one span, not two), and an
+   opening run with no such closer is literal text, after which scanning
+   resumes. The content between the runs is verbatim; no space is trimmed.
+   Inline math opens at a `$` and closes at the next `$`, its content verbatim.
+   A `$` directly followed by another `$`, or with no `$` after it, opens
+   nothing and is literal, and scanning resumes after it: `$$` is two dollar
+   signs, and `$$x$` is a dollar sign before the math `x`.
+2. Metadata interpolations (`{{key}}`); replaced with the scalar value.
+3. Images (`![alt](src)`), links, auto-refs (`[[#id]]`), inline projections (`![[#id]]`), and footnote refs (`[^id]`); a link or
+   an auto-ref never nests inside a link: in a link's text `[…](…)` and
+   `[[…]]` are literal text, so of links written one inside another the
+   outermost is the link — while an image, an inline projection and a
+   footnote ref are read there. A link's text and an image's
+   alt run from the `[` to the `]` that balances it, counting only the brackets
+   item 1 leaves outside a code span, inline math and a backslash escape —
+   CommonMark's rule, those atoms binding tighter than link text: ``[a`]`b](x)``
+   is a link whose text holds the code span `` `]` ``, and `[a\]b](x)` one whose
+   text is `a]b`. The destination follows that `]` directly and runs from the
+   `(` to the `)` that balances it on the same line, a `\` and the character
+   after it never counting; it is kept as written, whitespace at either end
+   aside, since a coordinate in it reads its own escapes (§5.2). Where there is
+   no such `]`, or no such destination after it, the opening `[` or `!` is text
+   and scanning resumes after it.
+
+===
+
+=== history-revision {id="20261209T093507Z-ea752287" parent="20261209T083939Z-f2055ec4" summary="readings unified on 12-09: one-line reference targets, links never nest, finite numbers in expressions, the final line ending begins no line" hash="sha256:ea75228749f01a376db87e539cbc1f4c82c8c989ffc6e3d6581f30105345b253" newline="lf"}
+delete @08359d96
+delete @e9bbd6a4
+delete @572c9603
+delete @53a8d74a
+delete @4ad4c09f
+insert <- blob:b254 after @c5468a5f
+insert <- blob:b255 after #table-4
+insert <- blob:b256 after @055fd030
+insert <- blob:b257 after @b119e7b3
+insert <- blob:b258 after @519d55d0
+===
+
+=== history-blob {#b254 lang=geml}
+A **line** is a sequence of zero or more characters other than U+000A and
+U+000D, followed by a line ending or by the end of the input.
+
+===
+
+=== history-blob {#b255 lang=geml}
+- External link options go in the attribute object:
+  `[text](url){rel=nofollow target=_blank}`.
+- An unresolved `#id`, `other.geml#id`, or `[^id]` is a build **error**.
+- **`[[…]]` with a fragment is a reference, whatever the fragment.** The text
+  between `[[` and `]]`, trimmed, is a target when it holds a `#` with
+  something after it: `[[#x]]`, `[[other.geml#x]]`. What follows the `#` need
+  not be a NAME for the form to be a reference: `[[#my id]]` can name no block,
+  so it is a reference that does not resolve — an error, never literal text.
+  The same holds for an inline projection `![[…]]`.
+- **A fragment is read as a block id only when the target is a `.geml`
+  document.** In `page.html#sec` or `notes.md#sec` the fragment belongs to that
+  format — an element id, a forge's heading slug — and a GEML build neither
+  resolves nor reports it. The target document must still exist; only the part
+  after `#` is left to the format that defines it.
+- A footnote reference points to any block with a matching `#id` (typically a `note` block). The renderer may use this to present it as a document footnote.
+- An inline projection `![[#id]]` MUST resolve to a `text` block — or a block of
+  a type a vocabulary declares to hold prose as `text` does (§8.6) — whose body is
+  exactly one non-empty paragraph, `%%` lines aside: the projection inserts that
+  paragraph's inlines at the projection site. A coordinate naming one value or a
+  whole row is the other inline target (below). Targeting a heading, a stretch
+  of prose (§4), any other block type, or a `text` block whose body holds
+  anything more is the `inline-transclusion-not-inline` error (Appendix A). For
+  block-level content use `=== embed {src=#id}` instead.
+- *Note (non-normative):* backlinks and graph views are a derived inverted index
+  over resolved references; GEML adds no syntax for them.
+
+===
+
+=== history-blob {#b256 lang=geml}
+1. Backslash escapes (`\` + ASCII punctuation → that literal character; `\` at
+   line end → hard break), code spans, and inline math; their contents are not
+   parsed further. A code span opens at a run of *n* backticks and closes at
+   the next run of **exactly** *n* backticks — CommonMark's rule: a run of any
+   other length inside it is content, which is how a span carries a backtick
+   (``` ``a`b`` ``` is one span, and ``` `a``b` ``` is one span, not two), and an
+   opening run with no such closer is literal text, after which scanning
+   resumes. The content between the runs is verbatim; no space is trimmed.
+   Inline math opens at a `$` and closes at the next `$`, its content verbatim.
+   A `$` directly followed by another `$`, or with no `$` after it, opens
+   nothing and is literal, and scanning resumes after it: `$$` is two dollar
+   signs, and `$$x$` is a dollar sign before the math `x`.
+2. Metadata interpolations (`{{key}}`); replaced with the scalar value.
+3. Images (`![alt](src)`), links, auto-refs (`[[#id]]`), inline projections (`![[#id]]`), and footnote refs (`[^id]`); a link or
+   ref MUST NOT nest inside another link or ref. A link's text and an image's
+   alt run from the `[` to the `]` that balances it, counting only the brackets
+   item 1 leaves outside a code span, inline math and a backslash escape —
+   CommonMark's rule, those atoms binding tighter than link text: ``[a`]`b](x)``
+   is a link whose text holds the code span `` `]` ``, and `[a\]b](x)` one whose
+   text is `a]b`. The destination follows that `]` directly and runs from the
+   `(` to the `)` that balances it on the same line, a `\` and the character
+   after it never counting; it is kept as written, whitespace at either end
+   aside, since a coordinate in it reads its own escapes (§5.2). Where there is
+   no such `]`, or no such destination after it, the opening `[` or `!` is text
+   and scanning resumes after it.
+
+===
+
+=== history-blob {#b257 lang=geml}
+- **Computed columns** — `compute` lists one or more `Name = expr` formulas
+  separated by `;`. Each `expr` is evaluated once per data row over `+ - * / ( )`
+  and unary `-` and `+` (with `*`/`/` binding tighter than `+`/`-`,
+  left-associative). A number in a formula is written as §4 writes one, its
+  sign aside: digits with an optional fraction, or a fraction alone, and an
+  optional exponent (`1.5`, `.5`, `1e3`).
+  When encountering empty or non-numeric cells, row-level computation treats them as `0` to allow the formula to complete, and MUST report each substituted cell as a `compute-non-numeric-cell` warning: the total is still produced, but a reader is told which cell it rests on rather than being handed a silently wrong number. Conversely, when evaluating aggregate functions, `count` tallies all non-empty cells, while the others (like `sum` or `avg`) skip non-numeric cells (they do not count towards the total or denominator). Columns are referenced by header name — quoting
+  names with spaces in single quotes, e.g. `'Unit Price'` — or by spreadsheet
+  letter (`A`, `B`, …, `AA` the 27th). A formula MAY reference an earlier computed column (above,
+  `YoY` references `FY`); references MUST be acyclic. Computed columns are appended
+  after the data columns in formula order and are NOT written in the body.
+- **Results a cell cannot hold** — division by zero yields ±∞ and `0 / 0` yields
+  NaN. Neither is a table value: the cell MUST hold no value and MUST display `-`,
+  and the processor MUST report a `compute-not-a-number` warning naming the cell.
+  Because the cell then holds no value, a later formula or aggregate reading it
+  treats it as any other non-numeric cell (counted as `0` in a row formula,
+  skipped by `sum`/`avg`). This applies to `summary` expressions identically. A
+  zero denominator is a fact about the data, not a defect in the document, so it
+  is a warning and the document stays conforming — but it is never silent.
+- **Summary row** — `summary` defines a single row at the foot of the table, as
+  `Cell = value` entries separated by `;`, the left side naming the target
+  column. Each `value` is either a string/number literal used as a label
+  (`Segment = 'Total'`) or an expression combining the aggregates `sum, avg, min,
+  max, count` — each applied to one column — with `+ - * / ( )` and literals
+  (`(sum(FY) - sum(PriorFY)) * 100 / sum(PriorFY)`). Aggregates fold a column
+  over the data rows and are the only construct that crosses rows; every column
+  reference in a summary expression MUST be reduced by an aggregate (a bare
+  column name has no value in the summary row). Unspecified columns are blank.
+- **Display format** — a computed column or summary cell MAY carry a `[printf]`
+  format bound to its name on the left: `FY [%.1f]`, `YoY [%.1f%%]` (`%%` is a
+  literal percent). The format is numeric and affects display only, not the
+  stored value. Without a format a number shows rounded to 12 significant digits,
+  then in its shortest round-trip form (ECMAScript Number-to-String: `1e+21` past
+  `1e21`). A format is one of `%.Nf`, `%.Ne`, `%d`, `%.Ng`, or `%%` for a literal
+  percent. Rounding is to nearest, ties away from zero, on the exact value; `%e`
+  writes at least two exponent digits; `%g` keeps N significant digits. Width and
+  flags are not part of a format and are ignored. There is no date/time format:
+  cell values are string, number, or boolean (§4); dates are written as plain
+  ISO-8601 text.
+
+===
+
+=== history-blob {#b258 lang=geml}
+- **Selection.** `where="<expr>"` keeps rows; `order="<key>[ asc|desc][, …]"`
+  sorts, `asc` being the default; `limit=<n>` takes the first *n* after
+  ordering; `select="<column>[, …]"` narrows AND reorders the columns, taking
+  names only — an `=` inside it is an error naming `compute=`.
+- **Derivation.** `compute=` and `summary=` take the grammar §6 defines.
+- **Aggregation.** `by="<column>[, …]"` groups; `aggregate="<name> =
+  <fn>(<column>)[; …]"` names the group's columns in `summary=`'s grammar and
+  with its aggregates. `by=` with no `aggregate=` is the **distinct** set of
+  those keys, and groups appear in first-seen order. `aggregate=` with no `by=`
+  is an error: one aggregate row over every row is `summary=`. On a grouping
+  view `compute=` is per **input** row, so an aggregate formula there is an
+  error naming `aggregate=`.
+- **The `where=` expression** compares a column against a number — written
+  as §4 writes one, sign and exponent included: `n > -1`, `n < +2.5e3` — or a
+  single-quoted string with `= != < <= > >=`, combined with `not`, `and`, `or`
+  (in that precedence) and parentheses. A column name may be single-quoted when
+  it carries spaces. A cell that is not a number never matches a numeric
+  comparison, which is data rather than a diagnostic — but a numeric comparison
+  against a column holding **no** numeric value at all is an error, because the
+  filter could only ever match nothing.
+- **Column lists.** `select=`, `by=` and `order=` take column names separated
+  by `,`. A name may be single-quoted, as in `where=`: an entry that begins with
+  `'` runs to the next `'`, a `,` inside the quotes does not separate, and an
+  entry quoted whole names the column between the quotes. Any other entry names
+  the column its trimmed text spells, spaces and all, so `order="Unit Price
+  desc"` sorts `Unit Price`. An `order=` key's direction is a last word `asc` or
+  `desc`, in any case, set off by whitespace. A list takes names only: a
+  spreadsheet letter (§6) refers to a column inside a §6 expression — the right
+  side of a `compute=`, `aggregate=` or `summary=` entry — and nowhere else, so
+  neither a list, a `where=` nor an entry's left side reads one.
+- **An entry in error** is reported, and the rest of its attribute still
+  applies. A `select=` or `order=` entry in error contributes nothing, so a
+  `select=` with no valid entry leaves the view no columns. A `compute=` or
+  `aggregate=` formula that cannot be read or evaluated still adds its column,
+  every cell of it empty; an entry with no `Name =` adds nothing. A `summary=`
+  entry in error contributes nothing, and the summary row stands. `by=` and
+  `where=` are each one unit: a `by=` naming a column the relation does not
+  carry, or a `where=` that cannot be read or names such a column, is not
+  applied, and neither is the `aggregate=` of a `by=` that is not.
+
+===
+
+=== history-revision {id="20261209T083939Z-f2055ec4" parent="20261209T074044Z-09559d84" summary="the readings decided on 12-09: shield pair, yaml scalar root and quotes, references, numbers in expressions, finite cell numbers" hash="sha256:f2055ec4e45e2b57b10a4849394e1fc139f12c8fa7f1d99b0572b1cb57c8f31b" newline="lf"}
+delete @4608d18a
+delete @7b7aa8d7
+delete @4bb9c127
+delete @5a46bfc5
+delete @20ce2d9f
+delete @fb9b4858
+insert <- blob:b248 after @b1bb9469
+insert <- blob:b249 after @65af6a2b
+insert <- blob:b250 after #table-4
+insert <- blob:b251 after #table-5
+insert <- blob:b252 after @b119e7b3
+insert <- blob:b253 after @519d55d0
+===
+
+=== history-blob {#b248 lang=geml}
+A line of three or more backticks opens nothing — GEML has one code block,
+`=== code` — but a **matched pair** of such lines **shields** what lies between
+them from the scan above: no fence, heading, list or `%%` line inside is a
+construct there, and the region stays what it already was, flow text — a blank
+line inside the pair still ends a paragraph, because the shield suppresses the
+recognition of constructs, not the paragraph break. The shield
+is what keeps an example from becoming a definition — a block written inside a
+Markdown fence to SHOW the syntax would otherwise take an id, enter the
+document’s address space and be rewritten by an editing tool, and nothing would
+say so. Two rules keep it honest. The pair must **close**: an unmatched run
+shields nothing, because "unclosed runs to the end of the document" would let
+one stray line swallow every block after it. And the shield is **per body** — a
+run opened inside one flow body does not reach out of it — so a backtick far
+away cannot silently re-parse a document. To show GEML *and* have it render as
+code, use `=== code` with a fence one longer than the example’s own (§3); to
+keep a single line literal, use §5.1’s `\`.
+
+
+===
+
+=== history-blob {#b249 lang=geml}
+- `format=` selects a surface syntax *within* this one model. Admission to
+  the registry requires the syntax to be **self-describing** — the bytes
+  alone determine the value, with no dialect parameters. Delimited text is
+  admitted in one fixed reading (`csv` and `tsv`, below); the parameters a
+  delimited file may need — another delimiter, no header row — are a
+  `table`'s (§6), never a `data` block's.
+- `json` — the default — the body MUST parse as one JSON value. The default
+  follows a registry-wide rule: when a model has an isomorphic canonical
+  syntax, that syntax is the default (`table` → the pipe form). JSON is the
+  value tree's own serialization, and the one syntax a zero-dependency
+  processor can always verify.
+- `jsonl` — every non-blank body line MUST parse as one JSON value; blank
+  lines are ignored; the block's value is the sequence of line values. This
+  is the record-stream form: because a document is a flat sequence of blocks,
+  a complete `data` block appended at end-of-file is a valid continuation of
+  any document — jsonl's blind-append ergonomics, with ids and verification.
+- `csv` and `tsv` — delimited text, read as a table's data form reads it (§6)
+  with nothing to set: every non-blank body line is a row, split on `,`
+  (`csv`) or on a tab (`tsv`) and on nothing else, and a cell's text is what
+  lies between two delimiters with its leading and trailing whitespace
+  removed. The first row is the header. The block's value is the sequence of
+  the rows after it, each a map from every header cell's text to that row's
+  cell in the same position, and every such value is a **string**, whatever
+  it spells: `12` is the string `12`, and an empty cell is the empty string.
+  A body with no row after its header, or with no row at all, is the empty
+  sequence. A header that names two columns alike is a `data-parse` error,
+  and so is each row that has not exactly as many cells as the header, each
+  naming its line: a map holds a key once, and a value tree is never padded.
+  `header=` and `delim=` are a table's attributes (§6) and no part of this
+  reading — a file that needs either is a table. The same bytes in a `table`
+  are cells of inline content; here they are values, and no markup in them
+  is read.
+- The value tree keeps I-JSON's limits whichever engine reads the body: no map
+  holds the same key twice (keys compared after their escapes are read), no
+  string or key holds a lone surrogate, and a number is its nearest IEEE 754
+  binary64 value — so `1.0` and `1` are one value, and a number past
+  binary64's range has none. A number whose nearest binary64 value, written
+  back the shortest way, is not the number its literal wrote — an integer past
+  2^53, more significant digits than binary64 holds, a magnitude below its
+  smallest — keeps that value and is an `inexact-number` **warning**; a value
+  that must keep every digit, a 19-digit identifier say, belongs in a string. A
+  number in a `meta` value (§4) is held to the same rule. And the tree is at
+  most `data-depth` containers deep
+  (§9.2): a sequence or map inside `data-depth` others is outside it, whichever
+  engine read it. A body outside these limits is the same `data-parse` error as one the
+  engine cannot read.
+- `src=` names the block's content externally, under the same one-source
+  discipline tables have (§6): exactly one of `src=` and an inline body —
+  both is an **error**. The file's extension names its format —
+  `.json`/`.jsonl`/`.yaml`/`.yml`/`.csv`/`.tsv`, or an extension an engine supplied for
+  the run claims (below); an explicit `format=` still wins over it. An
+  extension nothing claims leaves the block without a value tree, as a format
+  without an engine does. An `http(s)` source is
+  fetched by the RENDERER, never the parser (§9.4) — the block, and any
+  chart over it, defers; any other URL scheme is refused. This is the log
+  arrangement: the records stay a plain `.jsonl` file every existing tool
+  can append to and tail, and the GEML document is its verified,
+  addressable, chartable view.
+- `yaml`, `toml` and `edn` are RESERVED format names (the value-tree readings
+  of those syntaxes). A processor without an engine for them MUST keep the body
+  raw and emit a **warning**, and MUST NOT guess — the same degradation as an
+  unknown `diagram` format (§7). An unknown `format=` value degrades
+  identically. A block left without a value tree this way is no error in the
+  document that addresses it: a coordinate into it (§5.2) defers as one into a
+  remote source does — neither resolved nor checked, and no error — because
+  whether the tree exists depends on the processor reading the document, not
+  on the document.
+- A processor MAY ship an engine for a reserved name. Because full YAML is a
+  far larger language than this value domain, a `yaml` engine MUST read at
+  least the following subset, and MUST read it this way — so that a body
+  inside the subset means the same thing in every processor that has one:
+  - block mappings and block sequences, nested by indentation, including
+    `- key: value` and `- - item`; plain, single-quoted and double-quoted
+    scalars; the `|`, `|-`, `>` and `>-` block scalars; comments; a leading
+    `---` and a trailing `...`; and `[]` / `{}` as the empty sequence and the
+    empty map.
+  - the **core schema** of YAML 1.2 for plain scalars: `null`, `~` and an
+    empty value are null; `true`/`false` are booleans; its integer and float
+    forms (including `+80`, `0x1f`, `0o17`, `.5`) are numbers; everything
+    else is a string. So `yes`, `no`, `on` and `off` are STRINGS — the 1.1
+    readings MUST NOT be applied.
+  - anything else — anchors, aliases, tags, merge keys, a second document,
+    flow collections other than `[]` and `{}`, `.inf` and `.nan` (this value
+    domain has no infinity and no NaN), and a tab used for indentation — is
+    outside the subset. A processor MAY read further into YAML, but a
+    document that relies on more than the subset is NOT portable, and a
+    processor that does not read it MUST report a parse **error** rather than
+    guess at a value.
+- **Engines supplied for a run.** Beyond the formats it ships, a processor
+  MAY be handed further engines by whoever invokes it — on its command line,
+  through its API, or in a host's configuration — each naming its format and
+  the file extensions it claims. A document never names, locates or loads one
+  (§9.1). Such an engine MUST yield, for a file it reads, the value tree
+  together with the extent of every value's text in that file, and MUST read
+  the whole file or reject it: a file it rejects is a `data-parse` error, and
+  an engine that skips what it cannot read is defective. It MAY report
+  diagnostics of its own; each code begins with its format name and a `/`
+  (`godot-scene/connection-node-missing`), so none can be mistaken for a code
+  Appendix A assigns. Its format name MUST NOT be one this registry defines,
+  and two engines in one run MUST NOT claim the same name or extension.
+- **Portability.** `json`, `jsonl`, `csv` and `tsv` read the same in every
+  conforming processor, and the `yaml` subset in every processor that has a
+  `yaml` engine.
+  `toml` and `edn` have no reading this specification defines: a processor
+  that ships an engine for one reads it its own way, and another processor
+  finds a raw body and a warning, or a different value. A document whose value
+  must read the same in every processor keeps it in one of those four. A
+  format an engine supplied for the run reads is read only where that engine
+  is supplied: elsewhere the block has no value tree, `data-format-no-engine`
+  says why, and what addresses it defers.
+- `schema=` is RESERVED: it names a block (`#id`) or a GEML document
+  (`doc.geml`, optionally `doc.geml#id`) holding a schema, and is
+  reference-checked like any other reference (§5); any other shape is an
+  error. Validating the value against the schema is not defined by this
+  version of the specification.
+- A successfully parsed body is exposed in the document model as the block's
+  `value`. Canonical serialization is defined for `json` and `jsonl` only —
+  pretty-printed at two-space indent, and one compact value per line,
+  respectively. A body in any other format is byte-preserved like any raw
+  body, **including one the processor parsed**: re-emitting a `yaml` body
+  from its value would rewrite the document's bytes into JSON.
+- A `data` block whose value is a **record array** — a non-empty sequence of
+  maps — may be a `view`'s source (§6.1) and may feed a chart (§7.1).
+
+===
+
+=== history-blob {#b250 lang=geml}
+- External link options go in the attribute object:
+  `[text](url){rel=nofollow target=_blank}`.
+- An unresolved `#id`, `other.geml#id`, or `[^id]` is a build **error**.
+- **A fragment is read as a block id only when the target is a `.geml`
+  document.** In `page.html#sec` or `notes.md#sec` the fragment belongs to that
+  format — an element id, a forge's heading slug — and a GEML build neither
+  resolves nor reports it. The target document must still exist; only the part
+  after `#` is left to the format that defines it.
+- A footnote reference points to any block with a matching `#id` (typically a `note` block). The renderer may use this to present it as a document footnote.
+- An inline projection `![[#id]]` MUST resolve to a `text` block — or a block of
+  a type a vocabulary declares to hold prose as `text` does (§8.6) — whose body is
+  exactly one non-empty paragraph, `%%` lines aside: the projection inserts that
+  paragraph's inlines at the projection site. A coordinate naming one value or a
+  whole row is the other inline target (below). Targeting a heading, a stretch
+  of prose (§4), any other block type, or a `text` block whose body holds
+  anything more is the `inline-transclusion-not-inline` error (Appendix A). For
+  block-level content use `=== embed {src=#id}` instead.
+- *Note (non-normative):* backlinks and graph views are a derived inverted index
+  over resolved references; GEML adds no syntax for them.
+
+===
+
+=== history-blob {#b251 lang=geml}
+- **Header** — a data body's first row is its header unless `header=false`
+  (or `header=0`) says otherwise. `header` is a boolean (§4): `true`/`1` is the
+  default and need not be written, and any other value reads as the default. A
+  headerless body carries spreadsheet letter column names (`A`…`Z`, `AA`…;
+  §5.2) and is as wide as its widest row. A visual body's header is the row
+  just above its first separator row — the row of `---` cells, which also sets
+  each column's alignment — and every row below the separator is a body row; a
+  visual body with no separator row, or one that opens with it, has no header.
+- **Delimiter** — a data body splits on its format's natural delimiter: `,` for
+  `format=csv`, a tab for `format=tsv`. `delim=` overrides it with any single
+  character, so a European `;`-separated CSV or a `|`-delimited export is
+  readable as it stands. The value MUST be exactly one character; anything else is
+  a `bad-table-delimiter` error, and the natural delimiter is used so the rest of
+  the table still reads. Attribute values carry no escape syntax (§4), so a tab
+  delimiter is spelled `format=tsv`, never `delim="\t"`. A data body splits on the
+  delimiter and on nothing else: with `delim="|"` the outer pipes of `| a | b |`
+  are cells of their own — stripping them is the visual form's rule (a), not this
+  one. `delim` refines the data form, it does not select it: on a table with no
+  data `format` it is ignored, with an `ignored-table-delimiter` warning.
+- **Cell text** — a cell's text is what lies between its delimiters, with leading
+  and trailing whitespace — the Unicode `White_Space` property, as in §4 —
+  removed.
+- **Row width** — a table has as many columns as its header row has cells, or,
+  with no header, as its widest row has. A body row with more cells is cut to
+  that width and one with fewer is padded with empty cells; either is a
+  `ragged-table-row` warning naming the row, so a cell the model drops is
+  never dropped silently.
+- **Size** — a table or view holds at most `table-cells` cells (§9.2): its
+  columns times its body rows, padded cells included. One that would hold more
+  is a `table-too-large` error and keeps no rows — a header of a few thousand
+  columns over a few thousand one-cell rows is a few kilobytes of input.
+- **Data from elsewhere** — instead of an inline body, a table MAY name where its
+  data comes from. For a `table` block that is the `src=` attribute (a `diagram`
+  spells the same idea `data=`; see Appendix B.3), and it names a **data file**:
+  a path relative to the document, or an `http(s)` URL, read under the block's
+  `format=csv`/`tsv` — the file's suffix does not matter. A `src=` that names a **block** — `#id`,
+  or `doc.geml#id` — is an **error** naming `view` (§6.1): a block's output is
+  something another block derived, and a table holding facts someone else
+  derived would be neither. A **local** file is read at **build time**: a
+  processor MUST resolve it, read it, and parse its lines exactly as it would
+  parse them written in the body — under the block's own `format=`, `header=`
+  and `delim=` — so its rows are the table's model, and a column name a `view`
+  or a `geml-chart` reads from it is checked then, like any other. A file that
+  cannot be resolved, and a URL in any scheme other than `http(s)`, are each
+  `unresolvable-table-source` (Appendix A), and leave the table empty — no
+  columns and no rows. A **remote** `http(s)` file is the exception: it is fetched by
+  the renderer, never the parser (§9.4), so at build time the table has no
+  model at all — not an empty one, since its columns are not known either — and
+  the column names a `view` or a chart reads from it are validated when the
+  data is — by the renderer. Only the `src` text — never the resolved contents —
+  enters the `.gemlhistory` hash. A table MUST NOT carry both `src` and an
+  inline body (an error). Inlining stays the default; `src` is an explicit
+  choice.
+
+===
+
+=== history-blob {#b252 lang=geml}
+- **Computed columns** — `compute` lists one or more `Name = expr` formulas
+  separated by `;`. Each `expr` is evaluated once per data row over `+ - * / ( )`
+  and unary `-` (with `*`/`/` binding tighter than `+`/`-`, left-associative).
+  When encountering empty or non-numeric cells, row-level computation treats them as `0` to allow the formula to complete, and MUST report each substituted cell as a `compute-non-numeric-cell` warning: the total is still produced, but a reader is told which cell it rests on rather than being handed a silently wrong number. Conversely, when evaluating aggregate functions, `count` tallies all non-empty cells, while the others (like `sum` or `avg`) skip non-numeric cells (they do not count towards the total or denominator). Columns are referenced by header name — quoting
+  names with spaces in single quotes, e.g. `'Unit Price'` — or by spreadsheet
+  letter (`A`, `B`, …, `AA` the 27th). A formula MAY reference an earlier computed column (above,
+  `YoY` references `FY`); references MUST be acyclic. Computed columns are appended
+  after the data columns in formula order and are NOT written in the body.
+- **Results a cell cannot hold** — division by zero yields ±∞ and `0 / 0` yields
+  NaN. Neither is a table value: the cell MUST hold no value and MUST display `-`,
+  and the processor MUST report a `compute-not-a-number` warning naming the cell.
+  Because the cell then holds no value, a later formula or aggregate reading it
+  treats it as any other non-numeric cell (counted as `0` in a row formula,
+  skipped by `sum`/`avg`). This applies to `summary` expressions identically. A
+  zero denominator is a fact about the data, not a defect in the document, so it
+  is a warning and the document stays conforming — but it is never silent.
+- **Summary row** — `summary` defines a single row at the foot of the table, as
+  `Cell = value` entries separated by `;`, the left side naming the target
+  column. Each `value` is either a string/number literal used as a label
+  (`Segment = 'Total'`) or an expression combining the aggregates `sum, avg, min,
+  max, count` — each applied to one column — with `+ - * / ( )` and literals
+  (`(sum(FY) - sum(PriorFY)) * 100 / sum(PriorFY)`). Aggregates fold a column
+  over the data rows and are the only construct that crosses rows; every column
+  reference in a summary expression MUST be reduced by an aggregate (a bare
+  column name has no value in the summary row). Unspecified columns are blank.
+- **Display format** — a computed column or summary cell MAY carry a `[printf]`
+  format bound to its name on the left: `FY [%.1f]`, `YoY [%.1f%%]` (`%%` is a
+  literal percent). The format is numeric and affects display only, not the
+  stored value. Without a format a number shows rounded to 12 significant digits,
+  then in its shortest round-trip form (ECMAScript Number-to-String: `1e+21` past
+  `1e21`). A format is one of `%.Nf`, `%.Ne`, `%d`, `%.Ng`, or `%%` for a literal
+  percent. Rounding is to nearest, ties away from zero, on the exact value; `%e`
+  writes at least two exponent digits; `%g` keeps N significant digits. Width and
+  flags are not part of a format and are ignored. There is no date/time format:
+  cell values are string, number, or boolean (§4); dates are written as plain
+  ISO-8601 text.
+
+===
+
+=== history-blob {#b253 lang=geml}
+- **Selection.** `where="<expr>"` keeps rows; `order="<key>[ asc|desc][, …]"`
+  sorts, `asc` being the default; `limit=<n>` takes the first *n* after
+  ordering; `select="<column>[, …]"` narrows AND reorders the columns, taking
+  names only — an `=` inside it is an error naming `compute=`.
+- **Derivation.** `compute=` and `summary=` take the grammar §6 defines.
+- **Aggregation.** `by="<column>[, …]"` groups; `aggregate="<name> =
+  <fn>(<column>)[; …]"` names the group's columns in `summary=`'s grammar and
+  with its aggregates. `by=` with no `aggregate=` is the **distinct** set of
+  those keys, and groups appear in first-seen order. `aggregate=` with no `by=`
+  is an error: one aggregate row over every row is `summary=`. On a grouping
+  view `compute=` is per **input** row, so an aggregate formula there is an
+  error naming `aggregate=`.
+- **The `where=` expression** compares a column against a number or a
+  single-quoted string with `= != < <= > >=`, combined with `not`, `and`, `or`
+  (in that precedence) and parentheses. A column name may be single-quoted when
+  it carries spaces. A cell that is not a number never matches a numeric
+  comparison, which is data rather than a diagnostic — but a numeric comparison
+  against a column holding **no** numeric value at all is an error, because the
+  filter could only ever match nothing.
+- **Column lists.** `select=`, `by=` and `order=` take column names separated
+  by `,`. A name may be single-quoted, as in `where=`: an entry that begins with
+  `'` runs to the next `'`, a `,` inside the quotes does not separate, and an
+  entry quoted whole names the column between the quotes. Any other entry names
+  the column its trimmed text spells, spaces and all, so `order="Unit Price
+  desc"` sorts `Unit Price`. An `order=` key's direction is a last word `asc` or
+  `desc`, in any case, set off by whitespace. A list takes names only: a
+  spreadsheet letter (§6) refers to a column inside a §6 expression — the right
+  side of a `compute=`, `aggregate=` or `summary=` entry — and nowhere else, so
+  neither a list, a `where=` nor an entry's left side reads one.
+- **An entry in error** is reported, and the rest of its attribute still
+  applies. A `select=` or `order=` entry in error contributes nothing, so a
+  `select=` with no valid entry leaves the view no columns. A `compute=` or
+  `aggregate=` formula that cannot be read or evaluated still adds its column,
+  every cell of it empty; an entry with no `Name =` adds nothing. A `summary=`
+  entry in error contributes nothing, and the summary row stands. `by=` and
+  `where=` are each one unit: a `by=` naming a column the relation does not
+  carry, or a `where=` that cannot be read or names such a column, is not
+  applied, and neither is the `aggregate=` of a `by=` that is not.
+
+===
+
+=== history-revision {id="20261209T074044Z-09559d84" parent="20261209T052637Z-ae7361c9" summary="comment-line: a line starting with %% is one whatever follows the marker" hash="sha256:09559d840c2a122d1a5329328c24a05cdfc28f25c27bd6d8c1682e35f08a9028" newline="lf"}
+delete @04c08b6b
+replace #code-2 <- blob:b246
+insert <- blob:b247 after @1175ac6e
+===
+
+==== history-blob {#b246 lang=geml}
+=== code {#code-2 lang=ebnf}
+(* The grammar is stated over LOGICAL lines. Before it applies, a fence or
+   heading line ending with `\` is folded with the line(s) that follow it —
+   the backslash, the newline and the whitespace around them become one space
+   (§4, line continuation) — so NL below
+   is the end of a folded logical line, and an attribute object may occupy more
+   than one physical line. *)
+
+document       = { block } ;
+block          = unfenced-block | typed-block ;
+
+typed-block    = fence , [ SP ] , type , [ SP , attrs ] , NL , body , close-fence ;
+                 (* the SP after the fence is OPTIONAL: `===note {#a}` and
+                    `=== note {#a}` are the same block, as are `===#a` and
+                    `=== #a` as labeled closes. A fence-like line is kept
+                    literal by the `\` block escape of §5.1, or by sitting between a
+                    matched pair of ``` lines (below); never by the
+                    absence of that space. *)
+fence          = "===" , { "=" } ;            (* open: N equals signs, N >= 3 *)
+close-fence    = fence ;                      (* exactly equal to the opening length *)
+type           = TYPE-NAME ;                  (* narrower than NAME; see below *)
+body           = { LINE } ;                    (* raw, flow or data per the registry *)
+
+unfenced-block = heading | list | paragraph | comment-line ;
+heading        = "#" , { "#" } , SP , text , [ SP , attrs ] , NL ; (* 1 to 6 #s *)
+paragraph      = text-line , { text-line } ;
+text-line      = LINE ;                       (* non-empty line not matching an interruption rule *)
+comment-line   = indent , "%%" , [ SP , text ] , NL ; (* §4: kept, never rendered *)
+
+list           = item , { item | blank-line } ;
+item           = indent , marker , gap , [ task ] , text , NL , { continuation } ;
+continuation   = indent , text , NL ;  (* §2.2: non-blank, not an item line, not a
+                                          comment-line; indent > the item's marker
+                                          column; joined to the item as a soft wrap *)
+marker         = "-" | "*" | DIGIT , { DIGIT } , "." ;
+gap            = ( " " | TAB ) , { " " | TAB } ;
+task           = "[" , ( " " | "x" | "X" ) , "]" , [ gap ] ;
+indent         = { " " | TAB } ;              (* nesting depth, by column *)
+
+attrs          = "{" , { attr-item | WS } , "}" ;
+                 (* where an object begins and ends is decided before it is
+                    read (§4, reading an attribute object): on a fence line it
+                    runs to the LAST "}" of the line, so a brace between is an
+                    ordinary character *)
+attr-item      = id-attr | class-attr | kv-attr | flag-attr ;
+id-attr        = "#" , NAME ;
+class-attr     = "." , NAME ;
+kv-attr        = NAME , "=" , value ;
+flag-attr      = NAME ;                       (* boolean true flag *)
+value          = quoted-string | bare-word ;
+
+quoted-string  = '"' , { quoted-char } , '"' ;
+                 (* only as a WHOLE value: one that begins and ends with `"` *)
+quoted-char    = escape-seq | ( CHAR - '"' - "\" ) | "\" ;
+                 (* a `\` before anything but `"` or `\` is itself *)
+escape-seq     = "\" , ( '"' | "\" ) ;         (* only " and \ are escapes *)
+bare-word      = bare-piece , { bare-piece } ;
+bare-piece     = BARE-CHAR | quoted-span ;
+quoted-span    = '"' , { quoted-char } , [ '"' ] ;
+                 (* a `"` inside a bare word opens a span that the next
+                    unescaped `"` closes, or the end of the object when none
+                    does; whitespace inside a span does not end the word *)
+BARE-CHAR      = CHAR - WS - '"' ;
+                 (* a value needs quotes only to hold whitespace outside a
+                    span: `data=#fy25`, `src=b.geml#tbl`, `src=#t[1]["Q 1"]`
+                    and `x=a{b}` are bare words, taken verbatim, quotes
+                    included. NAME and `number` below are the two shapes §4
+                    gives a meaning — a flag name, a typed number; every other
+                    bare word is a string. *)
+WS             = ? a character with the Unicode White_Space property ? ;
+number         = [ "+" | "-" ] , ( DIGITS , [ "." , [ DIGITS ] ]
+                                 | "." , DIGITS ) , [ exp ] ;
+                 (* the bare-word shapes §4 types as a number: `42`, `-1`,
+                    `+1`, `1.5`, `1.`, `.5`, `1e3`, `1.5e-2`. Every other bare
+                    word stays a string — `0x10`, `1e`, `1_000`, `Infinity` — as
+                    does every quoted value. *)
+exp            = ( "e" | "E" ) , [ "+" | "-" ] , DIGITS ;
+DIGITS         = DIGIT , { DIGIT } ;
+                 (* leading zeros are allowed: `007` is 7 *)
+
+NAME           = NAME-CHAR , { NAME-CHAR } ;
+NAME-CHAR      = LETTER | MARK | NUMBER | "-" | "_" ;
+LETTER         = ? any Unicode letter, General Category L ? ;
+MARK           = ? any Unicode combining mark, General Category M ? ;
+                 (* a name written in NFD carries its diacritics as marks of
+                    their own, and §4 makes that spelling the same name as the
+                    precomposed one, so it is a NAME *)
+NUMBER         = ? any Unicode number, General Category N ? ;
+                 (* what a derived id keeps (§4, step 4): `²`, `Ⅳ`, a digit of
+                    any script *)
+DIGIT          = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
+ASCII-LETTER   = ? "A" to "Z", "a" to "z" ? ;
+
+TYPE-NAME      = ASCII-LETTER , { ASCII-LETTER | DIGIT | "-" | "_" } ;
+                 (* the block type is the ONE name a document does not derive
+                    but chooses: it keys the type registry, is typed into
+                    commands, and reaches generated output as an identifier. So
+                    it is ASCII and starts with a letter, where NAME — which
+                    ids, classes and attribute keys use — is deliberately
+                    wider. Unicode here would buy two encodings of one name
+                    (NFC/NFD) and invisible confusables in a registry key, with
+                    no matching need: nothing forces a type name the way a
+                    non-Latin heading forces a non-Latin id. *)
+===
+
+====
+
+=== history-blob {#b247 lang=geml}
+  Interpolation is a **single pass over flow text**, and both halves of that are
+  normative. Single pass: a substituted value is never rescanned, so a value that
+  itself reads `{{other}}` produces those six characters literally — there is no
+  nesting to resolve, and therefore no cycle to detect (`a = "{{b}}"` with
+  `b = "{{a}}"` terminates, yielding the literal text). Flow text: `{{key}}` in an
+  attribute value is NOT interpolated — `caption="{{title}}"` is the literal
+  string — which is also why a heading's derived id (above) is stable.
+- The `hidden` flag marks a block as part of the document and
+  fully reference-checked, but **not rendered** — e.g. a source table that only
+  feeds a chart. A `%%` line is a hidden, raw, never-rendered author note. The division of labor is: use `hidden` for structured content that participates in the document model (data sources, reusable fragments) but should remain invisible; use `%%` for throwaway comments that do not participate in the document model. Note that `%%` is only recognized as a comment at block positions (top-level or inside the body of a `flow` block). Inside a `raw` block body, `%%` lines are preserved exactly as-is and are not treated as comments.
+- Attribute order is insignificant; the recommended order is `#id`, then
+  `.class`, then `key=val`. A NAME therefore MUST NOT be written twice in one
+  attribute object: a repeat is precisely what would make order significant.
+  A class, a `key=val` and a bare flag all write the same NAME — a flag IS
+  `key=true` — so `{.link link=http://x link}` writes `link` three times and is
+  a `duplicate-name` **error** (Appendix A). `#id` is the primary key and does
+  not take part: `{#a .a}` is one id and one class, the same way `id` and
+  `class` are separate attributes in HTML.
+- **Line continuation:** A typed block fence (`===`) or heading (`#`) line ending
+  with a backslash `\` continues its attribute object onto the next line. The
+  backslash, the newline and the White_Space on either side of them become a
+  single space, so the continued line's indentation never reaches a value, and
+  long attribute objects (e.g., table schemas) can be split for readability. Folding repeats
+  while each continued line also ends with `\`, and stops after the first one
+  that does not; the folded result is the logical line the grammar of §3.1
+  parses. Only fence and heading lines fold: a `\` ending a line of prose is a
+  hard break (§5.1), and a `\` ending a line inside a block body is body text.
+
+
+===
+
+=== history-revision {id="20261209T052637Z-ae7361c9" parent="20261105T073713Z-d7f5e7a8" summary="data reads csv and tsv; a record array is a view's source and a chart's" hash="sha256:ae7361c9ad04f36cb126fd52d3feb8fb3b75cc01bce558584c0bb7929255a2bd" newline="lf"}
+delete @a193617c
+delete @519d55d0
+delete @ff881f0d
+delete @f318e632
+delete @adabc5df
+replace #table-view-diagnostics <- blob:b239
+replace #table-10 <- blob:b240
+replace #table-12 <- blob:b241
+insert <- blob:b242 after @65af6a2b
+insert <- blob:b243 after #61-the-view-block
+insert <- blob:b244 after @323da7af
+insert <- blob:b245 after @c8e02e0e
+===
+
+==== history-blob {#b239 lang=geml}
+=== table {#table-view-diagnostics}
+| Code | Severity | Condition |
+|---|---|---|
+| `view-missing-src` | error | A `view` carries no `src=`. A view is declared by its source and its attributes alone, so there is nothing for it to derive from. |
+| `view-src-and-body` | error | A `view` carries a body. Its content is its source's, and a body alongside `src=` is the same error a table's is (§6). |
+| `table-source-is-block` | error | A `table`'s `src=` names a block rather than a data file. A block target is another block's output, and a table holding facts someone else derived is what `view` is for. |
+| `view-source-not-a-relation` | error | A view's `src=` names a block that is neither a `table` nor a `view`, so it publishes no relation to derive from. |
+| `view-source-cycle` | error | A view's chain of `src=` references meets a cycle: it returns to a view already on it. Each such view is reported — the cycle's own and each whose chain runs into it — because none of them can be resolved (§9.3), and each is empty (§6.1). |
+| `view-source-too-deep` | error | A chain of views is more than `chain-depth` long (§9.2) — the bound a nested `embed` has (§9.3). Each view past the bound is reported and is empty (§6.1). |
+| `view-where-error` | error | A `where=` expression is not a comparison the grammar defines — an unclosed quote, a missing right-hand value, a column where an operator belongs, or a name no column carries. |
+| `view-numeric-column-required` | error | A `where=` compares a column against a number and no row of that column holds one. The filter could only ever match nothing, which is a typo rather than a state. |
+| `view-unknown-column` | error | A `by=`, `order=`, `select=` or `aggregate=` names a column the relation does not carry. The `select=` or `order=` entry contributes nothing and the `aggregate=` column is empty; a `by=` is not applied, nor is its `aggregate=` (§6.1). |
+| `view-order-error` | error | An `order=` key names no column: what is left of it once its direction is read is empty, as in `order="''"`. |
+| `view-limit-error` | error | A `limit=` is not a non-negative integer. |
+| `view-select-expression` | error | A `select=` entry that is not quoted contains `=`. It names columns and nothing more; deriving a column is `compute=`'s job. The entry contributes nothing (§6.1). |
+| `summary-projected-away` | error | A `summary=` targets a column `select=` dropped. Projection runs before the report row, so there is no cell left to render it in. |
+| `circular-view-filter` | error | A `where=` names a column an aggregate formula derives. That value depends on which rows the filter keeps, so the filter would decide its own input. The diagnostic names the formula, not the reference. |
+| `shadowed-source-column` | warning | A `compute=` defines a column its source already publishes. Legal — the left of the `=` names this block's output and the right reads the source's — but the column then renders a different number than the source publishes under that name, and the source's is unreachable in this block. |
+| `grouping-compute-aggregate` | error | A `compute=` on a view that carries `by=` uses an aggregate. On a grouping view `compute=` is per input row; the group's columns are `aggregate=`'s. |
+| `bad-aggregate-entry` | error | An `aggregate=` entry is not of the form `Name = fn(Column)`, or its expression cannot be read under the §6 grammar. Reported once for the entry; a named entry still adds its column, empty (§6.1). |
+| `aggregate-error` | error | An `aggregate=` expression failed to evaluate — including a column it reads without an aggregate, which a group has no single value for. A mistake in the formula is reported once for the entry, not once per group. |
+| `aggregate-without-by` | error | A view carries `aggregate=` and no `by=`. Aggregate columns describe groups; one aggregate row over every row is `summary=`. |
+===
+
+
+====
+
+==== history-blob {#b240 lang=geml}
+=== table {#table-10}
+| Construct | Shape | Body | Defined in |
+|-----------|-------|------|------------|
+| Paragraph | unfenced | inline | §2, §3.1 |
+| Heading `#`…`######` | unfenced | inline | §1(6), §3.1, §4 |
+| List — `-`/`*`, `1.`; task marker `[ ]`/`[x]` | unfenced | inline items | §2.2 |
+| `=== code` | typed | raw | §3 |
+| `=== math` | typed | raw | §3 |
+| `=== table` | typed | raw: pipe grid or `format=` data | §6 |
+| `=== view` | typed | no body; `src=` names the relation it derives from | §6.1 |
+| `=== data` | typed | raw: `format=` value tree (`json` default, `jsonl`; `yaml`/`toml`/`edn` reserved) | §3.2 |
+| `=== diagram` | typed | raw: external DSL | §7 |
+| `=== embed` | typed | raw (body unused); `src=` names the content | §3, §6 |
+| `=== note` | typed | flow | §3 |
+| `=== text` | typed | flow | §3 |
+| `=== meta` | typed | key–value | §3, §4 |
+| `%%` comment line | line | raw, never rendered | §4 |
+| `` ``` `` run, matched pair | line pair | shield: everything between stays flow text | §3.1 |
+===
+
+====
+
+==== history-blob {#b241 lang=geml}
+=== table {#table-12}
+| Key | Host block | Target | Defined in |
+|-----|------------|--------|------------|
+| `src=` | `table` | where the data comes from: a data file (`csv`/`tsv`, document-relative path or `http(s)` URL). A block target is an error naming `view`. | §6 |
+| `src=` | `view` | the relation it derives from, in three forms: a data file (`csv`/`tsv`), `#id` naming a `table` or `view` in this document, or `doc.geml#id` naming one in another. | §6.1 |
+| `data=` | `diagram` (`geml-chart`) | where the data comes from, in the same three forms a table's `src=` takes: a data file (`csv`/`tsv` standing for the anonymous table it describes; a local `.json`/`.jsonl` for the anonymous record source), `#id` in this document, or `doc.geml#id` in another — naming a `table`, or a record-array `data` block (§3.2). | §6, §7.1 |
+| `schema=` | `data` | a block (`#id`) or a GEML document (`doc.geml[#id]`) holding a schema; reference-checked only | §3.2 |
+| `src=` | `data` | the block's external content: a file whose extension names its format — `.json`/`.jsonl`/`.yaml`/`.yml`, or one an engine supplied for the run claims — taking the same route syntax as a code source (a line range MAY narrow it, which is how a window of a jsonl log is addressed); document-relative or `http(s)` (render-time) | §3.2 |
+| `src=` | `code` | the code the block shows: a source file, optionally narrowed to a line range — `<path>[#L<start>[-<end>]]`, 1-based and inclusive. Document-relative, or relative to the resolution root (`--root`); an `http(s)` route is fetched at render time. A range the file no longer has is an error. | §3.3 |
+| `src=` | `embed` | the content the block stands for: a document, optionally with a fragment | §3 |
+| `src=` | `diagram` (`geml-code-graph`) | a GEML document | §7 |
+===
+
+====
+
+=== history-blob {#b242 lang=geml}
+- `format=` selects a surface syntax *within* this one model. Admission to
+  the registry requires the syntax to be **self-describing** — the bytes
+  alone determine the value, with no dialect parameters. Delimited text fails
+  this (delimiter, header presence and quoting are parameters, and they are
+  only meaningful against a column model), which is why `csv`/`tsv` are
+  `table` formats (§6), not `data` formats.
+- `json` — the default — the body MUST parse as one JSON value. The default
+  follows a registry-wide rule: when a model has an isomorphic canonical
+  syntax, that syntax is the default (`table` → the pipe form). JSON is the
+  value tree's own serialization, and the one syntax a zero-dependency
+  processor can always verify.
+- `jsonl` — every non-blank body line MUST parse as one JSON value; blank
+  lines are ignored; the block's value is the sequence of line values. This
+  is the record-stream form: because a document is a flat sequence of blocks,
+  a complete `data` block appended at end-of-file is a valid continuation of
+  any document — jsonl's blind-append ergonomics, with ids and verification.
+- The value tree keeps I-JSON's limits whichever engine reads the body: no map
+  holds the same key twice (keys compared after their escapes are read), no
+  string or key holds a lone surrogate, and a number is its nearest IEEE 754
+  binary64 value — so `1.0` and `1` are one value, and a number past
+  binary64's range has none. A number whose nearest binary64 value, written
+  back the shortest way, is not the number its literal wrote — an integer past
+  2^53, more significant digits than binary64 holds, a magnitude below its
+  smallest — keeps that value and is an `inexact-number` **warning**; a value
+  that must keep every digit, a 19-digit identifier say, belongs in a string. A
+  number in a `meta` value (§4) is held to the same rule. And the tree is at
+  most `data-depth` containers deep
+  (§9.2): a sequence or map inside `data-depth` others is outside it, whichever
+  engine read it. A body outside these limits is the same `data-parse` error as one the
+  engine cannot read.
+- `src=` names the block's content externally, under the same one-source
+  discipline tables have (§6): exactly one of `src=` and an inline body —
+  both is an **error**. The file's extension names its format —
+  `.json`/`.jsonl`/`.yaml`/`.yml`, or an extension an engine supplied for
+  the run claims (below); an explicit `format=` still wins over it. An
+  extension nothing claims leaves the block without a value tree, as a format
+  without an engine does. An `http(s)` source is
+  fetched by the RENDERER, never the parser (§9.4) — the block, and any
+  chart over it, defers; any other URL scheme is refused. This is the log
+  arrangement: the records stay a plain `.jsonl` file every existing tool
+  can append to and tail, and the GEML document is its verified,
+  addressable, chartable view.
+- `yaml`, `toml` and `edn` are RESERVED format names (the value-tree readings
+  of those syntaxes). A processor without an engine for them MUST keep the body
+  raw and emit a **warning**, and MUST NOT guess — the same degradation as an
+  unknown `diagram` format (§7). An unknown `format=` value degrades
+  identically. A block left without a value tree this way is no error in the
+  document that addresses it: a coordinate into it (§5.2) defers as one into a
+  remote source does — neither resolved nor checked, and no error — because
+  whether the tree exists depends on the processor reading the document, not
+  on the document.
+- A processor MAY ship an engine for a reserved name. Because full YAML is a
+  far larger language than this value domain, a `yaml` engine MUST read at
+  least the following subset, and MUST read it this way — so that a body
+  inside the subset means the same thing in every processor that has one:
+  - block mappings and block sequences, nested by indentation, including
+    `- key: value` and `- - item`; plain, single-quoted and double-quoted
+    scalars; the `|`, `|-`, `>` and `>-` block scalars; comments; a leading
+    `---` and a trailing `...`; and `[]` / `{}` as the empty sequence and the
+    empty map.
+  - the **core schema** of YAML 1.2 for plain scalars: `null`, `~` and an
+    empty value are null; `true`/`false` are booleans; its integer and float
+    forms (including `+80`, `0x1f`, `0o17`, `.5`) are numbers; everything
+    else is a string. So `yes`, `no`, `on` and `off` are STRINGS — the 1.1
+    readings MUST NOT be applied.
+  - anything else — anchors, aliases, tags, merge keys, a second document,
+    flow collections other than `[]` and `{}`, `.inf` and `.nan` (this value
+    domain has no infinity and no NaN), and a tab used for indentation — is
+    outside the subset. A processor MAY read further into YAML, but a
+    document that relies on more than the subset is NOT portable, and a
+    processor that does not read it MUST report a parse **error** rather than
+    guess at a value.
+- **Engines supplied for a run.** Beyond the formats it ships, a processor
+  MAY be handed further engines by whoever invokes it — on its command line,
+  through its API, or in a host's configuration — each naming its format and
+  the file extensions it claims. A document never names, locates or loads one
+  (§9.1). Such an engine MUST yield, for a file it reads, the value tree
+  together with the extent of every value's text in that file, and MUST read
+  the whole file or reject it: a file it rejects is a `data-parse` error, and
+  an engine that skips what it cannot read is defective. It MAY report
+  diagnostics of its own; each code begins with its format name and a `/`
+  (`godot-scene/connection-node-missing`), so none can be mistaken for a code
+  Appendix A assigns. Its format name MUST NOT be one this registry defines,
+  and two engines in one run MUST NOT claim the same name or extension.
+- **Portability.** `json` and `jsonl` read the same in every conforming
+  processor, and the `yaml` subset in every processor that has a `yaml` engine.
+  `toml` and `edn` have no reading this specification defines: a processor
+  that ships an engine for one reads it its own way, and another processor
+  finds a raw body and a warning, or a different value. A document whose value
+  must read the same in every processor keeps it in `json` or `jsonl`. A
+  format an engine supplied for the run reads is read only where that engine
+  is supplied: elsewhere the block has no value tree, `data-format-no-engine`
+  says why, and what addresses it defers.
+- `schema=` is RESERVED: it names a block (`#id`) or a GEML document
+  (`doc.geml`, optionally `doc.geml#id`) holding a schema, and is
+  reference-checked like any other reference (§5); any other shape is an
+  error. Validating the value against the schema is not defined by this
+  version of the specification.
+- A successfully parsed body is exposed in the document model as the block's
+  `value`. Canonical serialization is defined for `json` and `jsonl` only —
+  pretty-printed at two-space indent, and one compact value per line,
+  respectively. A body in any other format is byte-preserved like any raw
+  body, **including one the processor parsed**: re-emitting a `yaml` body
+  from its value would rewrite the document's bytes into JSON.
+- A `data` block whose value is a **record array** may feed a chart — §7.1.
+
+===
+
+=== history-blob {#b243 lang=geml}
+A `view` publishes a relation **derived** from another one. It takes **no body**
+— a body alongside `src=` is an error — and a **required `src=`** naming a data
+file (`rows.csv`), a block in this document (`#tickets`), or a block in another
+(`other.geml#tickets`). A `src=` that resolves to a block which is neither a
+`table` nor a `view` is an error: it publishes no relation to derive from. A data
+file is read as a table's `src=` reads one (§6): a local file at build time —
+`tsv` when its suffix is `.tsv`, `csv` otherwise, its first row the header — a
+remote `http(s)` one at render time; one that cannot be resolved or names
+another scheme is `unresolvable-table-source`. A view whose relation cannot be
+derived — it has no `src=`, its `src=` resolves to nothing or to no relation,
+or its chain of sources meets a cycle or runs past `chain-depth` (§9.3) — is
+**empty**: no columns and no rows, as a table whose source cannot be read is,
+and none of its other attributes is applied.
+
+===
+
+=== history-blob {#b244 lang=geml}
+A `diagram` MAY declare a data source with `data=`, taking the same three
+target forms as a table's `src=` (§6): a data file (a document-relative path
+or `http(s)` URL standing for an anonymous table, read as `tsv` when its
+suffix is `.tsv` and as `csv` otherwise; or a local `.json`/`.jsonl` file for
+an anonymous record source); `#id`
+naming a block in this document; or `doc.geml#id` naming a block in another
+document. The processor MUST resolve the reference and supply a **table
+model** to the renderer. A `table` block contributes its model (computed
+columns included); a `data` block (§3.2) whose value is a **record array**
+— a non-empty sequence of maps — contributes a table model by projecting
+record keys to columns in first-seen order. Every column the chart
+references MUST be present with a scalar value in every record; columns the
+chart does not reference may hold anything. A dangling reference, a target
+of none of these forms, or a record violating the rule is a build
+**error**. The processor still does NOT interpret the body.
+
+===
+
+==== history-blob {#b245 lang=geml}
+=== table
+| Code | Severity | Condition |
+|------|----------|-----------|
+| `data-parse` | error | The body does not parse under the declared `format=` — not one JSON value (`json`), a non-blank line that is not one JSON value (`jsonl`), or a file an engine supplied for the run rejects — or what it parses to breaks the value tree's limits (§3.2): a key twice in one map, a lone surrogate, a number past binary64's range, a sequence or map inside `data-depth` others (§9.2). The diagnostic names the offending line. |
+| `inexact-number` | warning | A number in a `data` body or a `meta` value does not read back as written: its nearest binary64 value, written the shortest way, is another number — an integer past 2^53, more significant digits than binary64 holds, a magnitude below its smallest (§3.2). The value is that binary64; one that must keep every digit belongs in a string. |
+| `unknown-data-format` | warning | The `format=` value is not in the data format registry. The body is kept raw and not verified. |
+| `data-format-no-engine` | warning | The block's format has no engine in this run: `format=` names a RESERVED format (`yaml`, `toml`, `edn`) the processor ships no engine for, or `src=` names a file whose extension no engine claims (§3.2). The body or file is kept raw and not verified — never guessed at — and a coordinate into the block defers rather than resolving. |
+| `bad-data-schema` | error | `schema=` is not a block reference (`#id`) or a GEML document reference (`doc.geml[#id]`). |
+| `data-src-and-body` | error | A `data` block carries both `src=` and an inline body; exactly one is permitted (§3.2). The body wins. |
+| `bad-data-source` | error | A remote json/jsonl chart source was named without a `data` block to defer on (§7.1). |
+| `unresolvable-data-source` | error | A data source could not be resolved, or names a disallowed URL scheme. |
+| `unresolvable-code-source` | warning | A `code` block route could not be resolved, so it was not checked. A warning, not an error: the block still names a region of code, so a graph read away from its sources stays valid (§3.3). |
+| `bad-code-source` | error | A `code` block route names a disallowed URL scheme (§3.3). |
+| `bad-source-range` | error | A source route's fragment is not `#L<start>[-<end>]`, names an empty range, or names lines the file no longer has — a drifted reference (§3.3). |
+| `code-src-and-body` | error | A `code` block carries both `src=` and an inline body; exactly one is permitted. The body is kept and the route is not fetched (§3.3). |
+===
+
+
+====
 
 === history-revision {id="20261105T073713Z-d7f5e7a8" parent="20261103T105001Z-a295c0d4" summary="auto: Edit" hash="sha256:d7f5e7a8f94bab6fbe9366f2f901fad648fc2439e53aeded64bdb7a5bb9c07df" newline="crlf"}
 delete @2f0f7f7f

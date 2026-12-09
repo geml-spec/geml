@@ -29,6 +29,7 @@
 // extension, where a YAML library would be both weight and supply chain.
 import { type DataValue } from "./geml.js";
 import { DATA_DEPTH } from "./bounds.js";
+import { noteKeys } from "./ijson.js";
 
 export type YamlResult = { value: DataValue } | { error: string; line: number };
 
@@ -74,18 +75,71 @@ function plainScalar(raw: string): DataValue {
   return t;
 }
 
-/** A quoted scalar, or null when `s` is not quoted. */
-function quotedScalar(s: string): string | null {
+/**
+ * A quoted scalar, or null when `s` does not open with a quote. One that
+ * opens with a quote is a quoted scalar or nothing: `b: '` and `b: 'x' y` are
+ * not the strings `'` and `'x' y`, they are outside the subset, and `refuse`
+ * says so. (Read loosely, a body another engine rejects had a value here.)
+ */
+function quotedScalar(s: string, refuse: (why: string) => never): string | null {
   const t = s.trim();
-  if (t.length >= 2 && t[0] === '"' && t[t.length - 1] === '"') {
-    try { return JSON.parse(t) as string; } catch { return t.slice(1, -1); }
-  }
-  if (t.length >= 2 && t[0] === "'" && t[t.length - 1] === "'") {
+  const q = t[0];
+  if (q !== '"' && q !== "'") return null;
+  if (q === "'") {
     // YAML's single quotes take no escapes but `''` for one quote.
-    return t.slice(1, -1).split("''").join("'");
+    let out = "";
+    for (let i = 1; i < t.length; i++) {
+      if (t[i] !== "'") { out += t[i]; continue; }
+      if (t[i + 1] === "'") { out += "'"; i++; continue; }
+      if (i !== t.length - 1) refuse("text follows a single-quoted scalar on its line");
+      return out;
+    }
+    return refuse("a single-quoted scalar is not closed");
   }
-  return null;
+  // YAML's own escapes, not JSON's: `\x41`, `\e`, `\0`, `\U0001F600` are
+  // read, and one YAML does not have is outside the subset — kept as its own
+  // characters, a body another engine rejects had a value here.
+  let out = "";
+  let i = 1;
+  const hex = (n: number): number => {
+    const h = t.slice(i, i + n);
+    if (h.length < n || !/^[0-9a-fA-F]+$/.test(h)) refuse("a double-quoted scalar holds a short or malformed hex escape");
+    return parseInt(h, 16);
+  };
+  for (;;) {
+    if (i >= t.length) return refuse("a double-quoted scalar is not closed");
+    const c = t[i]!;
+    if (c === '"') break;
+    if (c !== "\\") { out += c; i++; continue; }
+    const e = t[i + 1];
+    if (e === undefined) return refuse("a double-quoted scalar is not closed");
+    i += 2;
+    const plain = DQ_ESCAPES[e];
+    if (plain !== undefined) { out += plain; continue; }
+    if (e !== "x" && e !== "u" && e !== "U") return refuse(`\`\\${e}\` is no escape of a double-quoted scalar`);
+    const n = e === "x" ? 2 : e === "u" ? 4 : 8;
+    const v = hex(n);
+    i += n;
+    if (v >= 0xd800 && v < 0xe000) {
+      // A pair spelled as two \u escapes is one character; half of one is none.
+      if (v < 0xdc00 && t[i] === "\\" && t[i + 1] === "u") {
+        i += 2;
+        const lo = hex(4);
+        if (lo >= 0xdc00 && lo < 0xe000) { i += 4; out += String.fromCodePoint(0x10000 + ((v - 0xd800) << 10) + (lo - 0xdc00)); continue; }
+      }
+      return refuse("a double-quoted scalar escapes a lone surrogate, which is no character");
+    }
+    if (v > 0x10ffff) return refuse("a double-quoted scalar escapes past U+10FFFF");
+    out += String.fromCodePoint(v);
+  }
+  if (i !== t.length - 1) return refuse("text follows a double-quoted scalar on its line");
+  return out;
 }
+
+const DQ_ESCAPES: { [k: string]: string } = Object.assign(Object.create(null) as { [k: string]: string }, {
+  '"': '"', "\\": "\\", "/": "/", n: "\n", t: "\t", r: "\r", b: "\b", f: "\f",
+  "0": "\0", a: "\x07", e: "\x1b", v: "\x0b", " ": " ",
+});
 
 /** Where a mapping key ends: the first `:` that is followed by space or ends the line. */
 function keyEnd(s: string): number {
@@ -196,7 +250,7 @@ export function parseYaml(body: string[], numbers?: NumberRead[]): YamlResult {
       if (chomp !== "-") s += "\n";
       return s;
     }
-    const q = quotedScalar(t);
+    const q = quotedScalar(t, (why) => { throw new Refusal(why, at); });
     const v = q === null ? plainScalar(t) : q;
     if (typeof v === "number") numbers?.push({ literal: t, line: at });
     // `.inf` is refused by name above; `1e999` reached the same value through
@@ -262,7 +316,11 @@ export function parseYaml(body: string[], numbers?: NumberRead[]): YamlResult {
     // object's prototype, so a `__proto__:` mapping made every later lookup
     // inherit from the author's value tree and JSON.stringify dropped the key.
     // Defined as an own property instead, it is data like any other key.
+    // The order written, for §6.1's columns: a JS object moves a key that
+    // spells an array index (`2024:`) ahead of the rest (see ijson.ts).
+    const order: string[] = [];
     const setKey = (k: string, v: DataValue): void => {
+      order.push(k);
       if (k === "__proto__") Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
       else out[k] = v;
     };
@@ -279,7 +337,7 @@ export function parseYaml(body: string[], numbers?: NumberRead[]): YamlResult {
       // were read as the literal keys `&a k`, `*a`, `!!str k`. A key is a scalar
       // too, and the same spellings are outside the subset there.
       refuseExtras(rawKey, l.n);
-      const qk = quotedScalar(rawKey);
+      const qk = quotedScalar(rawKey, (why) => { throw new Refusal(why, l.n); });
       const key = qk === null ? rawKey : qk;
       // §3.2: no map in the value tree holds a key twice, whichever engine read it.
       if (Object.prototype.hasOwnProperty.call(out, key)) throw new Refusal(`the mapping has the key \`${key}\` twice`, l.n);
@@ -297,10 +355,19 @@ export function parseYaml(body: string[], numbers?: NumberRead[]): YamlResult {
       }
       setKey(key, inlineValue(rest, at, indent, depth + 1));
     }
+    noteKeys(out, order);
     return out;
   }
 
   try {
+    // A document may be one scalar, or `[]` / `{}`, as a JSON body may be one
+    // value: a single line that is neither a sequence item nor a mapping
+    // entry. (A scalar over several lines is a block scalar, which needs the
+    // key or dash it belongs to.)
+    const only = lines.length === 1 ? lines[0]! : undefined;
+    if (only !== undefined && only.text !== "-" && !only.text.startsWith("- ") && keyEnd(only.text) < 0) {
+      return { value: inlineValue(only.text, only.n, only.indent, 0) };
+    }
     const value = parseBlock(lines[0]!.indent, 0);
     if (p < lines.length) {
       return { error: `\`${lines[p]!.text.slice(0, 40)}\` is not part of the document above it`, line: lines[p]!.n };

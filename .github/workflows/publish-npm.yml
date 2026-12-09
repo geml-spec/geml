@@ -90,11 +90,22 @@ jobs:
       # commit and workflow run (public repo + id-token: write make it possible).
       # `--access public` is explicit intent; publishConfig.access already sets it
       # for the scoped @geml/geml name.
+      #
+      # What is published is what the build job handed over, and that job ran
+      # `npm ci`: its output is data, not a command. A name that is a directory
+      # (`.`) made `npm publish` run that directory's `prepublishOnly` with the
+      # token in its environment — lifecycle scripts stay out only for a
+      # tarball. So the name must be the one `npm pack` gives this package, a
+      # regular file, and npm is told to run no script either way.
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           TARBALL: ${{ needs.build.outputs.tarball }}
-        run: npm publish "./$TARBALL" --provenance --access public
+        run: |
+          if [[ ! "$TARBALL" =~ ^geml-geml-[0-9A-Za-z.-]+\.tgz$ || ! -f "$TARBALL" || -L "$TARBALL" ]]; then
+            echo "::error::the build job did not hand over the package tarball"; exit 1
+          fi
+          npm publish "./$TARBALL" --ignore-scripts --provenance --access public
 
   # After npm has the release, post its CHANGELOG.md entry to r/geml as the
   # maintainer's account (.github/scripts/reddit-announce.mjs). Its own job, so

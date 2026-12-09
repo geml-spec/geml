@@ -155,8 +155,10 @@ test("the fence is longer than any backtick run inside, so the content cannot cl
 test("a code span that does not stand on its own lines stays an inline span", () => {
   // `see ```` mid-line opens no fence in Markdown, and a fence line after
   // `see` would open one that runs to the end of the document.
+  // Its line endings are written as the spaces Markdown reads them as: left as
+  // line endings, each line of the span was read for block structure first.
   const { md: out } = md("see ```\nfoo\n``` here\n");
-  assert.equal(out, "see `\nfoo\n` here\n");
+  assert.equal(out, "see ` foo ` here\n");
   assert.equal(md("a `x` b\n").md, "a `x` b\n");
 });
 

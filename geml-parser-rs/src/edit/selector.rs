@@ -77,7 +77,9 @@ fn fence_sel(s: &str) -> Option<(String, Option<String>, Option<String>)> {
     let mut rest = skip_space_tab(&rest[type_len..]);
     let mut at = None;
     if rest.starts_with('@') {
-        let len = rest.chars().take_while(|c| !c.is_whitespace() && *c != '{').count();
+        // In bytes: a count of characters cut `@é` inside its second one, and
+        // every addressed verb panicked on the slice.
+        let len = rest.find(|c: char| c.is_whitespace() || c == '{').unwrap_or(rest.len());
         let token = &rest[..len];
         bare_at(token)?;
         at = Some(token.to_string());

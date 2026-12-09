@@ -3,11 +3,12 @@
 //! formulas, `by=`/`aggregate=`, `order=`, `limit=`, `select=`, `summary=`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::diag::Diags;
 use crate::expr::{column_list, column_name, parse_arith, parse_entry, parse_where, split_entries, Agg, Expr};
 use crate::json::Value;
-use crate::model::{Block, Cell, Table};
+use crate::model::{Block, Cell, Row, Table};
 use crate::num::{display, format_printf};
 
 /// Index of a column by name, or by spreadsheet letter.
@@ -27,16 +28,16 @@ pub fn col_index(cols: &[String], name: &str) -> Option<usize> {
     None
 }
 
-fn shown(v: f64, fmt: Option<&str>) -> Cell {
+fn shown(v: f64, fmt: Option<&str>) -> Arc<Cell> {
     let text = match fmt {
         Some(f) => format_printf(f, v),
         None => display(v),
     };
-    Cell { text, num: Some(v), inlines: None }
+    Arc::new(Cell { text, num: Some(v), inlines: None })
 }
 
-fn no_value(text: &str) -> Cell {
-    Cell { text: text.to_string(), num: None, inlines: None }
+fn no_value(text: &str) -> Arc<Cell> {
+    Cell { text: text.to_string(), num: None, inlines: None }.shared()
 }
 
 struct Formula {
@@ -51,10 +52,10 @@ struct Formula {
 #[allow(clippy::too_many_arguments)]
 fn row_value(
     expr: &Expr,
-    row: &[Cell],
+    row: &[Arc<Cell>],
     cols: &[String],
     visible: &[bool],
-    agg_rows: Option<&[Vec<Cell>]>,
+    agg_rows: Option<&[Row]>,
     cache: &mut HashMap<(Agg, usize), f64>,
     substituted: &mut Vec<usize>,
 ) -> Result<f64, String> {
@@ -92,7 +93,7 @@ pub fn derive(b: &Block, src: Table, diags: &mut Diags) -> Table {
     let line = b.line;
     let source_width = src.columns.len();
     let mut cols: Vec<String> = src.columns;
-    let mut rows: Vec<Vec<Cell>> = src.rows;
+    let mut rows: Vec<Row> = src.rows;
     // Indexed as the source's columns are: a column derived here has none.
     let mut align = src.align;
     let mut visible: Vec<bool> = vec![true; cols.len()];
@@ -149,12 +150,12 @@ pub fn derive(b: &Block, src: Table, diags: &mut Diags) -> Table {
         }
     }
 
-    let run = |f: &Formula, rows: &mut Vec<Vec<Cell>>, cols: &[String], visible: &mut Vec<bool>, agg: bool, diags: &mut Diags| {
+    let run = |f: &Formula, rows: &mut Vec<Row>, cols: &[String], visible: &mut Vec<bool>, agg: bool, diags: &mut Diags| {
         let Some(expr) = &f.expr else {
             visible[f.slot] = true;
             return;
         };
-        let snapshot: Option<Vec<Vec<Cell>>> = if agg { Some(rows.clone()) } else { None };
+        let snapshot: Option<Vec<Row>> = if agg { Some(rows.clone()) } else { None };
         let mut cache = HashMap::new();
         let mut failed = false;
         let mut nan_reported = false;
@@ -287,7 +288,7 @@ pub fn derive(b: &Block, src: Table, diags: &mut Diags) -> Table {
                     }
                 }
             }
-            let mut groups: Vec<(Vec<String>, Vec<Vec<Cell>>)> = Vec::new();
+            let mut groups: Vec<(Vec<String>, Vec<Row>)> = Vec::new();
             for r in rows.drain(..) {
                 let key: Vec<String> = idx.iter().map(|i| r[*i].text.clone()).collect();
                 match groups.iter_mut().find(|(k, _)| *k == key) {
@@ -298,7 +299,7 @@ pub fn derive(b: &Block, src: Table, diags: &mut Diags) -> Table {
             let all_visible = vec![true; cols.len()];
             let mut new_rows = Vec::new();
             for (_, g) in &groups {
-                let mut out: Vec<Cell> = idx.iter().map(|i| g[0][*i].clone()).collect();
+                let mut out: Row = idx.iter().map(|i| g[0][*i].clone()).collect();
                 for (name, fmt, x) in &aggs {
                     out.push(match x {
                         None => no_value(""),
@@ -399,7 +400,7 @@ pub fn derive(b: &Block, src: Table, diags: &mut Diags) -> Table {
     // summary=
     let mut summary = None;
     if let Some(s) = b.attr_text("summary") {
-        let mut cells: Vec<Cell> = vec![no_value(""); cols.len()];
+        let mut cells: Row = vec![no_value(""); cols.len()];
         for raw in split_entries(&s) {
             let Some(e) = parse_entry(&raw) else {
                 diags.push("bad-summary-entry", line, format!("`{raw}` is not `Cell = value`"));
@@ -416,7 +417,7 @@ pub fn derive(b: &Block, src: Table, diags: &mut Diags) -> Table {
             let rhs = e.rhs.trim();
             if let Ok(toks) = crate::expr::tokenize(rhs) {
                 if let [crate::expr::Tok::Str(label)] = toks.as_slice() {
-                    cells[target] = Cell::text(label.clone());
+                    cells[target] = Cell::text(label.clone()).shared();
                     continue;
                 }
             }
@@ -438,7 +439,7 @@ pub fn derive(b: &Block, src: Table, diags: &mut Diags) -> Table {
                 continue;
             }
             let all_visible = vec![true; pre_cols.len()];
-            let empty: Vec<Cell> = vec![no_value(""); pre_cols.len()];
+            let empty: Row = vec![no_value(""); pre_cols.len()];
             let mut cache = HashMap::new();
             let mut subs = Vec::new();
             cells[target] = match row_value(&x, &empty, &pre_cols, &all_visible, Some(&pre_rows), &mut cache, &mut subs) {

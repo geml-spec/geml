@@ -72,11 +72,18 @@ class Reader {
   readonly numbers: NumberRead[] | undefined;
   constructor(text: string, numbers?: NumberRead[]) { this.text = text; this.numbers = numbers; }
 
-  /** 0-based line of the current position, for diagnostics. */
+  /**
+   * 0-based line of the current position, for diagnostics. Counted on from the
+   * last position asked: every number of a body asks, in order, and counting
+   * each from the top cost the square of the body's length.
+   */
+  private lineAt = 0;
+  private lineNo = 0;
   line(at = this.i): number {
-    let n = 0;
-    for (let k = 0; k < at && k < this.text.length; k++) if (this.text[k] === "\n") n++;
-    return n;
+    if (at < this.lineAt) { this.lineAt = 0; this.lineNo = 0; }
+    const end = Math.min(at, this.text.length);
+    for (; this.lineAt < end; this.lineAt++) if (this.text.charCodeAt(this.lineAt) === 10) this.lineNo++;
+    return this.lineNo;
   }
 
   /** Whitespace, commas, `;` comments and `#_` discards, in one pass. */
@@ -266,7 +273,7 @@ class Reader {
       this.refuse(`the arbitrary-precision literal \`${t}\` — a JSON number cannot hold it`, at);
     }
     if (/^[+-]?\d+\/\d+$/.test(t)) this.refuse(`the ratio \`${t}\` — a JSON number cannot hold it`, at);
-    if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(t)) {
+    if (/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(t)) {
       const n = Number(t);
       if (Number.isFinite(n)) {
         this.numbers?.push({ literal: t, line: this.line(at) });
@@ -337,6 +344,9 @@ function scalar(v: DataValue): string {
  * this, so a coordinate write into an `edn` body re-emits EDN rather than
  * rewriting the block as JSON.
  */
+/** The widest indent a nested map is lined up at. */
+const EDN_INDENT = 80;
+
 export function serializeEdn(value: DataValue, indent = ""): string[] {
   return render(value, indent).split("\n");
 }
@@ -356,7 +366,14 @@ function render(v: DataValue, indent: string): string {
     const pad = indent + " ";
     const lines = entries.map(([k, val]) => {
       const key = k.startsWith(":") ? k : JSON.stringify(k);
-      return pad + key + " " + render(val, pad + " ".repeat(key.length + 1));
+      // A nested map lines up under its key, until that would start it past
+      // column EDN_INDENT: from there it keeps its parent's indent. Lined up
+      // without end, maps nested under long keys were written with every
+      // key's width added again at each level — a 66 KB body came back as
+      // 95 MB of spaces, after a minute.
+      // (A key's width is its characters, not its UTF-16 units.)
+      const width = [...key].length + 1;
+      return pad + key + " " + render(val, pad.length + width <= EDN_INDENT ? pad + " ".repeat(width) : pad);
     });
     return "{" + lines.join("\n").slice(pad.length) + "}";
   }

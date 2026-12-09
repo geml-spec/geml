@@ -23,14 +23,14 @@ import { renderHtml } from "./render-html.js";
 import { normalizeBlockId } from "./block-edit.js";
 import { type Diagnostic, normalizeSource } from "./diagnostics.js";
 import type { DiagnosticCode } from "./diagnostics.js";
-import { type Attrs, type Value, coerce, duplicateNames, oddNames, parseAttrs } from "./attrs.js";
-import { type Inline, type Ref, type RefSink, META_REF_SRC, parseInline , isSafeUrl, schemeOf, lineOf, backtickRun, findCodeSpanClose } from "./inline.js";
-import { type TableCell, type TableDiag, type TableModel, deriveView, parseTable, trimWhiteSpace } from "./table.js";
+import { type Attrs, type Value, coerce, duplicateNames, nfd, oddNames, parseAttrs } from "./attrs.js";
+import { type Inline, type Ref, type RefSink, META_REF_SRC, parseInline , isSafeUrl, schemeOf, lineOf, backtickRun, findCodeSpanClose, markOf, expandMarks } from "./inline.js";
+import { type RecordRelation, type TableDiag, type TableModel, copyCell, delimitedFormatOf, delimitedRecords, deriveView, parseTable, recordRelation, trimWhiteSpace } from "./table.js";
 import { type ChartModel, USES, buildChart } from "./chart.js";
 import { mdToGeml } from "./from-md.js";
 import { type NumberRead, parseYaml } from "./yaml.js";
 import { parseEdn } from "./edn.js";
-import { iJsonFault, inexactNumber, numberLiterals, tooDeep, valueFault } from "./ijson.js";
+import { DEPTH_FAULT, iJsonFault, inexactNumber, lineCounter, noteRecordKeys, numberLiterals, tooDeep, valueFault } from "./ijson.js";
 import { BLOCK_NESTING, BORROWED_CELLS, CHAIN_DEPTH, DATA_DEPTH } from "./bounds.js";
 import { serialize } from "./serialize.js";
 import {
@@ -108,8 +108,8 @@ export interface FormatReader {
 }
 
 /** The format names §3.2's registry defines; no reader may take one. */
-export const REGISTRY_FORMATS: readonly string[] = ["json", "jsonl", "yaml", "toml", "edn"];
-const BUILTIN_DATA_EXT = /\.(json|jsonl|yaml|yml)$/i;
+export const REGISTRY_FORMATS: readonly string[] = ["json", "jsonl", "csv", "tsv", "yaml", "toml", "edn"];
+const BUILTIN_DATA_EXT = /\.(json|jsonl|yaml|yml|csv|tsv)$/i;
 
 /** Why a set of readers cannot be used together, or nothing when it can. */
 export function readerProblems(readers: readonly FormatReader[]): string[] {
@@ -142,6 +142,12 @@ export function readerForPath(readers: readonly FormatReader[] | undefined, path
   return ext === undefined ? undefined : readers?.find((r) => r.extensions.some((e) => e.toLowerCase() === ext));
 }
 
+/** The built-in format a data file's extension names (§3.2); `json` for any other. */
+export function builtinFormat(path: string): string {
+  const ext = /\.([^./\\]+)$/.exec(path)?.[1]?.toLowerCase();
+  return ext === "jsonl" || ext === "csv" || ext === "tsv" ? ext : ext === "yaml" || ext === "yml" ? "yaml" : "json";
+}
+
 /**
  * The format a `data` block's `src=` file is read under in this run: an
  * explicit `format=`, else the format its extension names — a built-in one or
@@ -154,7 +160,7 @@ export function sourceFormat(path: string, formatAttr: unknown, readers: readonl
   if (!builtin && claimed === undefined) return null;
   const fmt = typeof formatAttr === "string" ? formatAttr
     : claimed !== undefined ? claimed.format
-    : /\.jsonl$/i.test(path) ? "jsonl" : /\.(yaml|yml)$/i.test(path) ? "yaml" : "json";
+    : builtinFormat(path);
   const reader = readers?.find((r) => r.format === fmt);
   return reader === undefined ? { fmt } : { fmt, reader };
 }
@@ -175,6 +181,10 @@ export function stepsText(at: readonly ReaderStep[]): string {
 // Held beside the model rather than in it, so the model a conformance case
 // compares is the same whichever engines a run was handed.
 const NO_ENGINE = new WeakSet<object>();
+// A `data` block whose body its engine rejected: `data-parse` is said once, at
+// the block, and a coordinate or a chart that reads the block says nothing
+// more — a second diagnostic at each of them would only repeat the first.
+const PARSE_FAILED = new WeakSet<object>();
 
 // The `data` block's format engines (GEP-0005), shared by the inline-body
 // path and the `src=` pass: parse `body` under `fmt`, returning the value
@@ -190,6 +200,8 @@ function parseDataBody(fmt: string, body: string[], openLineNo: number, readers?
   const tooDeepAt = (line: number): void => {
     diags.push({ severity: "error", code: "data-parse", message: `data: nesting deeper than ${DATA_DEPTH} levels is outside what this processor reads`, line });
   };
+  // What `valueFault` found in a tree an engine built.
+  const faulty = (fault: string, line: number): void => (fault === DEPTH_FAULT ? tooDeepAt(line) : outside(fault, line));
   // §3.2: each number is its nearest binary64 value; one that does not read
   // back as written is said, so the author can make it a string first.
   const exactness = (literal: string, value: number, line: number): void => {
@@ -214,7 +226,9 @@ function parseDataBody(fmt: string, body: string[], openLineNo: number, readers?
     }
     const fault = iJsonFault(text);
     if (!fault) {
-      for (const n of numberLiterals(text)) exactness(n.literal, Number(n.literal), openLineNo + text.slice(0, n.offset).split("\n").length);
+      const lineOf = lineCounter(text);
+      for (const n of numberLiterals(text)) exactness(n.literal, Number(n.literal), openLineNo + lineOf(n.offset));
+      if (Array.isArray(value)) noteRecordKeys(value, text, 1);
       return { value, diags };
     }
     outside(fault.why, openLineNo + text.slice(0, fault.offset).split("\n").length);
@@ -234,8 +248,15 @@ function parseDataBody(fmt: string, body: string[], openLineNo: number, readers?
       const fault = iJsonFault(t);
       if (fault) { outside(`body line ${li + 1}: ${fault.why}`, openLineNo + 1 + li); ok = false; continue; }
       for (const n of numberLiterals(t)) exactness(n.literal, Number(n.literal), openLineNo + 1 + li);
+      noteRecordKeys(values.slice(-1), t, 0);
     }
     if (ok) return { value: values, diags };
+  } else if (fmt === "csv" || fmt === "tsv") {
+    // §3.2: a table's data form (§6) under its defaults, read into records by
+    // the reader a table's body goes through (table.ts, "Delimited text").
+    const read = delimitedRecords(body, fmt);
+    if ("records" in read) return { value: read.records, diags };
+    for (const f of read.faults) diags.push({ severity: "error", code: "data-parse", message: `data: ${f.message}`, line: openLineNo + 1 + f.line });
   } else if (fmt === "yaml") {
     // This processor HAS a yaml engine, for the subset `yaml.ts` documents:
     // §3.2 reserves the name and leaves the engine optional, so a processor
@@ -249,7 +270,7 @@ function parseDataBody(fmt: string, body: string[], openLineNo: number, readers?
         numbersRead(read);
         return { value: r.value, diags };
       }
-      outside(fault, openLineNo);
+      faulty(fault, openLineNo);
     } else diags.push({ severity: "error", code: "data-parse", message: `data: body is not YAML this processor reads (${r.error})`, line: openLineNo + 1 + r.line });
   } else if (fmt === "edn") {
     // §3.2 reserves the name; this processor ships an engine for it (edn.ts),
@@ -262,7 +283,7 @@ function parseDataBody(fmt: string, body: string[], openLineNo: number, readers?
         numbersRead(read);
         return { value: r.value, diags };
       }
-      outside(fault, openLineNo);
+      faulty(fault, openLineNo);
     } else diags.push({ severity: "error", code: "data-parse", message: `data: body is not EDN this processor reads (${r.error})`, line: openLineNo + 1 + r.line });
   } else if (readers?.some((r) => r.format === fmt)) {
     // §3.2: an engine supplied for the run reads the whole text or rejects it.
@@ -274,7 +295,7 @@ function parseDataBody(fmt: string, body: string[], openLineNo: number, readers?
       return { diags };
     }
     const fault = valueFault(r?.value);
-    if (fault) { outside(fault, openLineNo); return { diags }; }
+    if (fault) { faulty(fault, openLineNo); return { diags }; }
     for (const d of r.diagnostics ?? []) {
       diags.push({ severity: d.severity === "warning" ? "warning" : "error", code: `${fmt}/${d.code}`, message: `${fmt}: ${stepsText(d.at ?? [])}: ${d.message}`, line: openLineNo });
     }
@@ -507,6 +528,10 @@ export interface ParseOptions {
   // part of the public contract.
   _viewStack?: string[];
   _docCache?: Map<string, Document>;
+  /** A record array of a cached document → the relation it reads as (§6.1), built once per run. */
+  _recordRelations?: Map<unknown, RecordRelation>;
+  /** The borrowed-cells counter of the document this one is read for (§9.2): a borrowed document spends its host's budget, not one of its own. */
+  _borrowed?: { cells: number };
 }
 
 // Parse context threaded through the scanner: diagnostics, the id registry
@@ -514,7 +539,11 @@ export interface ParseOptions {
 interface Ctx extends RefSink {
   diags: Diagnostic[];
   // Cells this document has read into its relations from elsewhere (§9.2).
-  borrowed?: number;
+  // §9.2: the cells this run has read from anywhere but the document's own
+  // text. One counter for the document AND every document it borrows from
+  // (ParseOptions._borrowed): counted afresh in each, forty small documents
+  // over one large file each took a full budget, and the run held all of it.
+  budget?: { cells: number };
   // The types of the flow blocks being scanned, outermost first — what a
   // `form-*` block is checked against (GEP-0008: meaningful only in a `form`).
   parentTypes?: string[];
@@ -536,6 +565,16 @@ interface Ctx extends RefSink {
   // the block type while a view chain is being resolved.
   relations?: Map<string, Extract<Block, { kind: "block" }>>;
   dataValues?: Map<string, DataValue>; // id -> parsed `data` block value (GEP-0005), for chart binding
+  // A record array → the relation it reads as (§6.1), keyed by the value
+  // itself: one build per array for every view and chart that reads it. A chart
+  // used to build its own each time — R records of R keys are R×R cells, and V
+  // charts over them were V×R×R.
+  recordRelations?: Map<unknown, RecordRelation>;
+  // The ids of `data` blocks whose body their engine rejected (PARSE_FAILED).
+  dataFailed?: Set<string>;
+  // `doc.geml#id` → what a chart found there, so V charts over one target read
+  // and scan that document once.
+  chartRemotes?: Map<string, TableModel | { records: DataValue } | "not-a-table" | null>;
   // `src=` on a data block: resolved after the scan, like tableSources; ids
   // whose source is render-time (http, or no resolver) land in dataSrcPending
   // so a chart over them defers instead of erroring.
@@ -834,12 +873,13 @@ const LIST_ITEM = /^[ \t]*(?:[-*]|\d+\.)[ \t]+(.*)$/;
 // document overflowing the call stack (DoS). 256 is far past any real document.
 
 export function isCloseFence(line: string, openLen: number): boolean {
-  // trimEnd(), not /\s+$/: the regex is polynomial on a whitespace run that
-  // never reaches the end of the line, and this runs once PER LINE of every
-  // document parsed. Both strip the same set — JS `\s` and trimEnd's
-  // WhiteSpace ∪ LineTerminator are the same code points — so this is an exact
-  // swap, just without the backtracking.
-  const t = line.trimEnd();
+  // Spaces and tabs may follow the run, as they may follow a labeled close
+  // (labeledClose) — and nothing else. `trimEnd()` here also dropped \v, \f,
+  // NBSP, U+FEFF and the Unicode spaces, so `===` + U+00A0 closed a block in
+  // this implementation and in no other: one text, two documents, and whatever
+  // followed the line was a live block in one and code in the other. Linear,
+  // unlike `/[ \t]+$/` (see trimSpaceTabEnd): this runs once per line.
+  const t = trimSpaceTabEnd(line);
   return /^=+$/.test(t) && t.length === openLen;
 }
 
@@ -1028,9 +1068,7 @@ function withoutCodeSpans(s: string): string {
 // come out the same in every implementation.
 function slug(text: string): string {
   const kept = withoutCodeSpans(
-    text
-      .toLowerCase()                                   // §4 step 1
-      .normalize("NFD"),                               // step 2
+    nfd(text.toLowerCase()),                           // §4 steps 1 and 2
   )                                                    // step 3
     .replace(/[^\p{L}\p{N}\p{White_Space}\-_]/gu, ""); // step 4
   return trimWhiteSpace(kept)                          // step 5
@@ -1045,7 +1083,7 @@ function slug(text: string): string {
 // the document wrote it, and §0.5 forbids normalizing the stream itself (it would
 // move byte offsets inside a line and break byte-faithful block editing).
 export function nameKey(name: string): string {
-  return name.normalize("NFD");
+  return nfd(name);
 }
 
 // ---------------------------------------------------------------------------
@@ -1097,7 +1135,10 @@ function interpolate(text: string, line: number, ctx: Ctx): string {
       const m = META_REF.exec(text);
       if (m) {
         const key = m[1]!;
-        if (ctx.meta.has(key)) out += ctx.meta.get(key)!;
+        // The value is not written into the text: a mark stands for it (see
+        // MARK in inline.ts), so nothing that reads the text afterwards reads
+        // the value as markup — §4's "never rescanned".
+        if (ctx.meta.has(key)) out += markOf((ctx.interp ??= []).push({ src: m[0], value: ctx.meta.get(key)! }) - 1);
         else {
           ctx.diags.push({ severity: "error", code: "unknown-metadata-reference", message: `unknown metadata reference \`{{${key}}}\``, line: at(i) });
           out += m[0];
@@ -1162,6 +1203,7 @@ function indentColumns(line: string): number {
 }
 
 function makeListItem(mk: Marker, lineNo: number, ctx: Ctx): ListItem {
+  // The task marker is looked for in the text as written: a value that reads `[x]` is no marker.
   let text = interpolate(mk.rest, lineNo, ctx);
   // Task list item: a leading `[ ]` (open) or `[x]`/`[X]` (done) marker — on
   // the item's FIRST line; continuation lines (§2.2) are already joined in,
@@ -1169,13 +1211,13 @@ function makeListItem(mk: Marker, lineNo: number, ctx: Ctx): ListItem {
   const nl = text.indexOf("\n");
   const first = nl === -1 ? text : text.slice(0, nl);
   const task = /^\[([ xX])\](?:[ \t]+(.*))?$/.exec(first);
-  const item: ListItem = { text, inlines: [] };
+  const item: ListItem = { text: "", inlines: [] };
   if (task) {
     item.checked = task[1] !== " ";
     text = (task[2] ?? "") + (nl === -1 ? "" : text.slice(nl));
-    item.text = text;
   }
-  item.inlines = parseInline(text, lineNo, ctx);
+  item.text = expandMarks(text, ctx.interp);
+  item.inlines = parseInline(text, lineNo, ctx, 0, undefined, true);
   return item;
 }
 
@@ -1253,6 +1295,19 @@ function parseList(lines: string[], i: number, base: number, ctx: Ctx): { block:
  * bare fence in the body still ends the block first, so nesting needs a longer
  * outer fence (§3).
  */
+// §0.3: a line is its characters followed by a line ending or by the end of
+// the input, so the line ending that ends the document begins no line. Split
+// on U+000A, a document that ends with one has an empty string after its last
+// line; the arrays that carry it are remembered here, for the one place it
+// showed: the body of a block that is never closed, which runs to the end of
+// the enclosing content and held that string as a line of its own.
+const ENDS_WITH_NEWLINE = new WeakSet<string[]>();
+function documentLines(source: string): string[] {
+  const lines = normalizeSource(source).split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") ENDS_WITH_NEWLINE.add(lines);
+  return lines;
+}
+
 function scanFenceBody(
   lines: string[], start: number, base: number, openLen: number,
   id: string | undefined, type: string, openLineNo: number, ctx: Ctx,
@@ -1275,6 +1330,7 @@ function scanFenceBody(
     (ctx.bareClosed ??= new Map()).set(nameKey(id), base + j + 1);
   }
   if (!closed) {
+    if (ENDS_WITH_NEWLINE.has(lines) && body.length > 0) body.pop();
     const how = id !== undefined ? `${"=".repeat(openLen)} or \`=== #${id}\`` : "=".repeat(openLen);
     ctx.diags.push({ severity: "error", code: "unterminated-block", message: `unterminated \`${type}\` block (no matching ${how})`, line: openLineNo });
   }
@@ -1443,6 +1499,10 @@ function readDataBody(
     const parsed = parseDataBody(fmt, body, openLineNo, ctx.readers);
     for (const d of parsed.diags) diags.push(d);
     if (parsed.value !== undefined) block.value = parsed.value;
+    else if (parsed.diags.some((d) => d.code === "data-parse")) {
+      PARSE_FAILED.add(block);
+      if (block.id !== undefined) (ctx.dataFailed ??= new Set()).add(nameKey(block.id));
+    }
     // §3.2: no engine in this run leaves no value tree, and what addresses
     // the block — a coordinate, a chart — defers rather than failing.
     if (parsed.noEngine) {
@@ -1755,15 +1815,65 @@ function readFencedBlock(
  * 按传进来的这一片 `lines` 算，所以每层 flow 体各算各的；原始体（`code`、`data`）由
  * readFencedBlock 整段吃掉，根本不到这里，两边不会互相干扰。
  */
-const TICK_FENCE = /^[ ]{0,3}`{3,}/;
+/** The length of the backtick run that opens a shield on this line, or 0. */
+function tickOpen(line: string): number {
+  let s = 0;
+  while (line.charCodeAt(s) === 0x20 || line.charCodeAt(s) === 0x09) s++;
+  let n = 0;
+  while (line.charCodeAt(s + n) === 0x60) n++;
+  return n >= 3 && line.indexOf("`", s + n) < 0 ? n : 0;
+}
+/** Whether this line closes a shield opened by a run of `n`: backticks only, at least `n`. */
+function tickClose(line: string, n: number): boolean {
+  let s = 0;
+  while (line.charCodeAt(s) === 0x20 || line.charCodeAt(s) === 0x09) s++;
+  let e = line.length;
+  while (e > s && (line.charCodeAt(e - 1) === 0x20 || line.charCodeAt(e - 1) === 0x09)) e--;
+  if (e - s < n) return false;
+  for (let i = s; i < e; i++) if (line.charCodeAt(i) !== 0x60) return false;
+  return true;
+}
+
 function backtickShield(lines: string[]): Set<number> {
   const out = new Set<number>();
-  let open = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (!TICK_FENCE.test(lines[i]!)) continue;
-    if (open < 0) { open = i; continue; }
-    for (let j = open + 1; j < i; j++) out.add(j);
-    open = -1;
+  // Walked as the scan walks the body: a typed block that opens outside a pair
+  // is taken whole, and no ``` line inside it pairs with one outside — a raw
+  // body is opaque, and a flow body has a shield of its own (§3.1: "per
+  // body"). Pairing every ``` line of the text in order instead, one in a
+  // `code` block's body paired with one in the next `code` block's, and every
+  // block between the two was read as prose here and as blocks elsewhere.
+  // §3.1: the pair is an OPENING line — indentation, a run of n ≥ 3
+  // backticks, then text holding no backtick — and the first later line that
+  // is nothing but a run of at least n backticks. The first line after `from`
+  // that closes a run of n is remembered per n, so an opener that nothing
+  // closes costs one walk of the body, not one for every such opener.
+  const closeFor = new Map<number, number>();
+  const closeAfter = (n: number, from: number): number => {
+    const known = closeFor.get(n);
+    if (known !== undefined && (known < 0 || known > from)) return known;
+    let k = from + 1;
+    while (k < lines.length && !tickClose(lines[k]!, n)) k++;
+    const at = k < lines.length ? k : -1;
+    closeFor.set(n, at);
+    return at;
+  };
+  for (let i = 0; i < lines.length; ) {
+    const n = tickOpen(lines[i]!);
+    if (n > 0) {
+      const k = closeAfter(n, i);
+      // An unmatched run shields nothing.
+      if (k < 0) { i++; continue; }
+      for (let j = i + 1; j < k; j++) out.add(j);
+      i = k + 1;
+      continue;
+    }
+    if (lines[i]!.startsWith("===")) {
+      const { line, consumed } = foldFence(lines, i);
+      const open = FENCE_OPEN.exec(line);
+      // An unterminated block runs to the end of the body, so this too is one pass.
+      if (open) { i = fenceClose(lines, i, open, consumed).end; continue; }
+    }
+    i++;
   }
   return out;
 }
@@ -1999,8 +2109,8 @@ function scanProse(lines: string[], base: number, ctx: Ctx): Block[] {
   let start = 0;
   const flush = (): void => {
     if (para.length === 0) return;
-    const text = interpolate(para.join("\n"), base + start, ctx);
-    blocks.push({ kind: "paragraph", text, inlines: parseInline(text, base + start, ctx) });
+    const marked = interpolate(para.join("\n"), base + start, ctx);
+    blocks.push({ kind: "paragraph", text: expandMarks(marked, ctx.interp), inlines: parseInline(marked, base + start, ctx, 0, undefined, true) });
     para = [];
   };
   for (let i = 0; i < lines.length; i++) {
@@ -2039,7 +2149,12 @@ function scanBlocks(lines: string[], base: number, ctx: Ctx, depth = 0): Block[]
 
     // A `%%` line is hidden: kept in the model (tools can find it), never
     // rendered, and not inline-parsed (so a scratch note can't break the build).
-    const hid = shielded.has(i) ? null : /^[ \t]*%%[ \t]?(.*)$/.exec(line);
+    // `s`: a line is what lies between two U+000A, and may hold U+2028 or
+    // U+2029, which `.` does not cross. Without the flag `%%` + U+2028 was not
+    // a hidden line here, while the paragraph rule below — which asks only for
+    // the `%%` — still refused it: nothing consumed the line, and the scan
+    // stood on it until memory ran out. Five bytes.
+    const hid = shielded.has(i) ? null : /^[ \t]*%%[ \t]?(.*)$/s.exec(line);
     if (hid) { blocks.push({ kind: "hidden", text: hid[1]! }); i += consumed; continue; }
 
 
@@ -2062,7 +2177,8 @@ function scanBlocks(lines: string[], base: number, ctx: Ctx, depth = 0): Block[]
       const a = parseAttrs(h[3] ?? "");
       reportOddNames(a, lineNo, diags);
       reportDuplicateNames(a, lineNo, diags);
-      const text = interpolate(rawText, lineNo, ctx);
+      const marked = interpolate(rawText, lineNo, ctx);
+      const text = expandMarks(marked, ctx.interp);
       const id = headingId(a.id, rawText, ctx);
       if (id !== undefined) registerId(ctx, id, lineNo);
       // Sibling trap to fence-like-line: an attribute object that does not END
@@ -2094,7 +2210,7 @@ function scanBlocks(lines: string[], base: number, ctx: Ctx, depth = 0): Block[]
         }
       }
       const block: Extract<Block, { kind: "heading" }> = {
-        kind: "heading", level, text, inlines: parseInline(text, lineNo, ctx), id, classes: a.classes, attrs: a.attrs,
+        kind: "heading", level, text, inlines: parseInline(marked, lineNo, ctx), id, classes: a.classes, attrs: a.attrs,
       };
       if (a.attrs["hidden"] === true) block.hidden = true;
       if (ctx.markdown) registerGithubAnchor(ctx, h, block.inlines, lineNo);
@@ -2190,8 +2306,8 @@ function scanBlocks(lines: string[], base: number, ctx: Ctx, depth = 0): Block[]
         });
       }
     }
-    const text = interpolate(para.join("\n"), paraStart, ctx);
-    blocks.push({ kind: "paragraph", text, inlines: parseInline(text, paraStart, ctx) });
+    const marked = interpolate(para.join("\n"), paraStart, ctx);
+    blocks.push({ kind: "paragraph", text: expandMarks(marked, ctx.interp), inlines: parseInline(marked, paraStart, ctx, 0, undefined, true) });
   }
 
   return blocks;
@@ -2254,7 +2370,7 @@ function chartSourceTable(
     return null;
   }
   const attrs: Record<string, Value> = {
-    format: typeof block.attrs["format-data"] === "string" ? block.attrs["format-data"] : inferDataFormat(target),
+    format: typeof block.attrs["format-data"] === "string" ? block.attrs["format-data"] : delimitedFormatOf(target),
     header: block.attrs["header"] === undefined ? true : block.attrs["header"],
   };
   // A chart reading a `;`-delimited export needs the same delimiter override a
@@ -2268,7 +2384,6 @@ function chartSourceTable(
   return model;
 }
 
-const inferDataFormat = (target: string): string => (/\.tsv$/i.test(target) ? "tsv" : "csv");
 
 // §9.2's fixed bounds, for callers that walk a document the way the parser does.
 export { CHAIN_DEPTH, DATA_DEPTH, TABLE_CELLS } from "./bounds.js";
@@ -2462,19 +2577,27 @@ function reportBorrowedVocabularies(
 // definition. Anything else — a heading (and so a whole section), a table, a
 // diagram, a multi-paragraph body — is block content, and no amount of syntax
 // makes it fit inside a sentence.
+// The names of a tree's prose runs, as NAME keys, worked out once per tree: a
+// target that is no block is looked for among them, and working them out for
+// each such target walked the document once per projection.
+const PROSE_RUN_KEYS = new WeakMap<Block[], Set<string>>();
+function proseRunKeys(blocks: Block[]): Set<string> {
+  let keys = PROSE_RUN_KEYS.get(blocks);
+  if (keys === undefined) {
+    keys = new Set([...proseRunTargets(blocks).keys()].map(nameKey));
+    PROSE_RUN_KEYS.set(blocks, keys);
+  }
+  return keys;
+}
+
 export function projectableInlines(blocks: Block[], id: string): { inlines: Inline[] } | "not-inline" | null {
   const key = nameKey(id);
-  const found = (function find(bs: Block[]): Block | undefined {
-    for (const b of bs) {
-      if ((b.kind === "block" || b.kind === "heading") && b.id !== undefined && nameKey(b.id) === key) return b;
-      if (b.kind === "block" && b.children) { const inner = find(b.children); if (inner) return inner; }
-    }
-    return undefined;
-  })(blocks);
+  const site = siteIndex(blocks, false).get(key);
+  const found = site?.siblings[site.index];
   if (found === undefined) {
     // §5.2: a stretch of prose is not a `text` block, so it is never inline
     // content, however short — `embed` is the form for it.
-    return [...proseRunTargets(blocks).keys()].some((k) => nameKey(k) === key) ? "not-inline" : null;
+    return proseRunKeys(blocks).has(key) ? "not-inline" : null;
   }
   const sole = soleParagraph(found);
   return sole === null ? "not-inline" : { inlines: sole.inlines };
@@ -2554,7 +2677,7 @@ export function relDirPath(p: string): string {
 
 export function gatherEmbeds(source: string): { doc: string; anchor?: string }[] {
   const ctx: Ctx = { diags: [], ids: new Map(), refs: [], meta: new Map(), vocab: vocabularyOf(source), embeds: [] };
-  scanBlocks(normalizeSource(source).split("\n"), 0, ctx);
+  scanBlocks(documentLines(source), 0, ctx);
   return (ctx.embeds ?? []).map((e) => (e.anchor === undefined ? { doc: e.doc } : { doc: e.doc, anchor: e.anchor }));
 }
 
@@ -2565,7 +2688,7 @@ export function gatherEmbeds(source: string): { doc: string; anchor?: string }[]
 // rows used to render as an empty table with no diagnostic at all.
 function tableFromDocument(source: string, id: string): TableModel | { records: DataValue } | "not-a-table" | null {
   const ctx: Ctx = { diags: [], ids: new Map(), refs: [], meta: new Map(), vocab: vocabularyOf(source) };
-  const blocks = scanBlocks(normalizeSource(source).split("\n"), 0, ctx);
+  const blocks = scanBlocks(documentLines(source), 0, ctx);
   const found = ctx.tables?.get(nameKey(id));
   if (found !== undefined) return found;
   // GEP-0005: a remote `data` block is the other chart-source form; its value
@@ -2624,14 +2747,15 @@ function checkReservedMetaId(children: Block[], ctx: Ctx): void {
 // relation that does not keeps no rows, and once the budget is spent every later
 // one is refused before its source is read or copied (`overBudget`).
 function borrow(ctx: Ctx, cells: number, line: number, what: string): boolean {
-  ctx.borrowed = (ctx.borrowed ?? 0) + cells;
-  if (ctx.borrowed <= BORROWED_CELLS) return true;
+  const budget = (ctx.budget ??= { cells: 0 });
+  budget.cells += cells;
+  if (budget.cells <= BORROWED_CELLS) return true;
   ctx.diags.push({ severity: "error", code: "table-too-large", message: `${what} takes this document past ${BORROWED_CELLS} cells read from elsewhere (§9.2); it keeps no rows`, line });
   return false;
 }
 
 function overBudget(ctx: Ctx, line: number, what: string): boolean {
-  return (ctx.borrowed ?? 0) >= BORROWED_CELLS && !borrow(ctx, 0, line, what);
+  return (ctx.budget?.cells ?? 0) >= BORROWED_CELLS && !borrow(ctx, 0, line, what);
 }
 
 function resolveTableSources(ctx: Ctx, opts: ParseOptions): void {
@@ -2688,7 +2812,7 @@ function copyRelation(source: TableModel, target: string, caption?: string): Tab
     header: source.header,
     columns: [...source.columns],
     align: [...source.align],
-    rows: source.rows.map((row) => row.map((cell) => ({ ...cell, inlines: [...cell.inlines] }))),
+    rows: source.rows.map((row) => row.map(copyCell)),
     src: target,
   };
   if (caption !== undefined) model.caption = caption;
@@ -2734,7 +2858,7 @@ function relationBlock(blocks: Block[], id: string): Extract<Block, { kind: "blo
 }
 
 type RemoteUnresolved = { unresolved: string; code?: DiagnosticCode };
-function remoteRelation(source: string, id: string, opts: ParseOptions, path: string, canonical: string): TableModel | "not-a-relation" | "defer" | RemoteUnresolved | null {
+function remoteRelation(source: string, id: string, opts: ParseOptions, path: string, canonical: string, budget: { cells: number }): TableModel | "not-a-relation" | "defer" | RemoteUnresolved | null {
   // Parse rather than merely scan: a remote view may itself consume a table or
   // another view, and the relation it publishes is the post-view relation.
   // Parsed ONCE per document: a fan-out of F views over an N-document chain
@@ -2755,6 +2879,7 @@ function remoteRelation(source: string, id: string, opts: ParseOptions, path: st
       resolveDoc: (d) => opts.resolveDoc!(rebase(d)),
       _viewStack: [...(opts._viewStack ?? [opts.self ?? ""]), canonical],
       _docCache: cache,
+      _borrowed: budget,
     };
     if (opts.docExists) nested.docExists = (d) => opts.docExists!(rebase(d));
     if (opts.sourcePath) nested.sourcePath = (d) => opts.sourcePath!(rebase(d));
@@ -2763,8 +2888,17 @@ function remoteRelation(source: string, id: string, opts: ParseOptions, path: st
   }
   const block = relationBlock(document.children, id);
   if (block === null) {
-    const exists = findBlockSite(document.children, id) !== undefined;
-    return exists ? "not-a-relation" : null;
+    const site = siteIndex(document.children, true).get(nameKey(id));
+    if (site === undefined) return null;
+    // §6.1: a `data` block there is a relation when its value is a record
+    // array, and defers when it has no value tree in this run (§3.3).
+    const found = site.siblings[site.index]!;
+    if (found.kind !== "block" || found.type !== "data") return "not-a-relation";
+    if (found.value === undefined) return defers(found) ? "defer" : "not-a-relation";
+    // The document is cached for the run, so its value is one object however
+    // many views name it: the relation is built once, not once per view.
+    const made = relationOfRecords(opts._recordRelations ??= new Map(), found.value);
+    return "fault" in made || made.diag ? "not-a-relation" : made.model;
   }
   // A view the remote document could NOT resolve does not carry `undefined`; it
   // carries the scan's empty model. Handed back as a relation, that made the
@@ -2778,6 +2912,35 @@ function remoteRelation(source: string, id: string, opts: ParseOptions, path: st
     return { unresolved: why?.message ?? `\`#${id}\` did not resolve in that document`, ...(why ? { code: why.code } : {}) };
   }
   return block.table ?? null;
+}
+
+function relationOfRecords(cache: Map<unknown, RecordRelation>, value: unknown): RecordRelation {
+  let made = cache.get(value);
+  if (made === undefined) {
+    made = recordRelation(value);
+    cache.set(value, made);
+  }
+  return made;
+}
+
+// §6.1: the relation a `data` block of this document publishes — its record
+// array read as a table, once per block however many views and charts read
+// it. `undefined` when `id` names no data block with a value tree or a
+// deferral; `null` when it names one that is no relation, which is reported
+// here; "defer" when the block has no value tree in this run (§3.3).
+function dataRelation(ctx: Ctx, id: string, line: number, what: string): TableModel | "defer" | null | undefined {
+  const key = nameKey(id);
+  const value = ctx.dataValues?.get(key);
+  // A relation that deferred is in `ctx.relations` and never reaches here, so
+  // an id pending with no relation is a data block with no value tree.
+  if (value === undefined) return ctx.dataSrcPending?.has(id) ? "defer" : undefined;
+  const made = relationOfRecords(ctx.recordRelations ??= new Map(), value);
+  if ("fault" in made) {
+    ctx.diags.push({ severity: "error", code: "view-source-not-a-relation", message: `${what} is a \`data\` block that is no relation: ${made.fault}`, line });
+    return null;
+  }
+  if (made.diag) ctx.diags.push({ ...made.diag, line });
+  return made.model;
 }
 
 function resolveViewSources(ctx: Ctx, opts: ParseOptions): void {
@@ -2797,7 +2960,10 @@ function resolveViewSources(ctx: Ctx, opts: ParseOptions): void {
       if (path === "") {
         const source = ctx.relations?.get(nameKey(id));
         if (source === undefined) {
-          error(line, ctx.ids.has(nameKey(id)) ? "view-source-not-a-relation" : "unresolved-reference", ctx.ids.has(nameKey(id)) ? `view source \`#${id}\` is not a table or view` : `unresolved reference \`#${id}\``);
+          // §6.1: a `data` block whose value is a record array is a relation.
+          const records = dataRelation(ctx, id, line, `view source \`#${id}\``);
+          if (records !== undefined) return records;
+          error(line, ctx.ids.has(nameKey(id)) ? "view-source-not-a-relation" : "unresolved-reference", ctx.ids.has(nameKey(id)) ? `view source \`#${id}\` is not a table, a view or a record-array data block` : `unresolved reference \`#${id}\``);
           return null;
         }
         // A pending source is not ready yet. The loop below takes this view up
@@ -2825,16 +2991,21 @@ function resolveViewSources(ctx: Ctx, opts: ParseOptions): void {
         error(line, "view-source-too-deep", `view source \`${target}\` is ${stack.length} documents deep; the bound is ${CHAIN_DEPTH} (§9.3)`);
         return null;
       }
-      const text = opts.resolveDoc(path);
+      // §9.2: with the budget spent, refused before the document is read — as a
+      // table's and a file view's sources are. Four hundred views over one
+      // oversized relation read and rebuilt it four hundred times to refuse it.
+      if (overBudget(ctx, line, `view source \`${target}\``)) return null;
+      // A document this run already parsed is not read again.
+      const text = opts._docCache?.has(canonical) ? "" : opts.resolveDoc(path);
       if (text === null) { error(line, "unresolvable-document", `cannot resolve document \`${path}\``); return null; }
-      const remote = remoteRelation(text, id, opts, path, canonical);
+      const remote = remoteRelation(text, id, opts, path, canonical, (ctx.budget ??= { cells: 0 }));
       if (remote === null) { error(line, "unresolved-cross-document-reference", `unresolved reference \`${target}\``); return null; }
       if (typeof remote === "object" && "unresolved" in remote) {
         const code: DiagnosticCode = remote.code === "view-source-cycle" || remote.code === "view-source-too-deep" ? remote.code : "unresolved-cross-document-reference";
         error(line, code, `view source \`${target}\` did not resolve in \`${path}\`: ${remote.unresolved}`);
         return null;
       }
-      if (remote === "not-a-relation") { error(line, "view-source-not-a-relation", `view source \`${target}\` is not a table or view`); return null; }
+      if (remote === "not-a-relation") { error(line, "view-source-not-a-relation", `view source \`${target}\` is not a table, a view or a record-array data block`); return null; }
       return remote;
     }
     const scheme = schemeOf(target);
@@ -2855,7 +3026,7 @@ function resolveViewSources(ctx: Ctx, opts: ParseOptions): void {
     if (overBudget(ctx, line, `view source \`${target}\``)) return null;
     const text = opts.resolveDoc(target);
     if (text === null) { error(line, "unresolvable-table-source", `cannot resolve view source \`${target}\``); return null; }
-    const attrs: Record<string, Value> = { format: /\.tsv$/i.test(target) ? "tsv" : "csv", header: 1 };
+    const attrs: Record<string, Value> = { format: delimitedFormatOf(target), header: 1 };
     const parsed = parseTable(normalizeSource(text).split("\n"), attrs, line, ctx);
     for (const diag of parsed.diagnostics) ctx.diags.push({ ...diag, line });
     delete parsed.model.rowLines;
@@ -2934,7 +3105,7 @@ function blockCaption(block: Extract<Block, { kind: "block" }>): string | undefi
 // `note` is. The naming document's vocabulary does not reach into it.
 function gatherIds(source: string): Set<string> {
   const ctx: Ctx = { diags: [], ids: new Map(), refs: [], meta: new Map(), vocab: vocabularyOf(source) };
-  const blocks = scanBlocks(normalizeSource(source).split("\n"), 0, ctx);
+  const blocks = scanBlocks(documentLines(source), 0, ctx);
   // Already NFD keys — compare with nameKey(). Prose-run addresses join them, so
   // a cross-document `src=other.geml#a-before-b` resolves exactly as an in-document
   // one does; they are additions to the lookup, never declarations.
@@ -3073,10 +3244,10 @@ function blockFromDocument(doc: string, source: string, id: string, opts: ParseO
 // document reports its own when it is checked.
 function scanForCoordinates(source: string, files: ParseOptions = {}): { blocks: Block[]; ctx: Ctx } {
   const ctx: Ctx = { diags: [], ids: new Map(), refs: [], meta: new Map(), vocab: vocabularyOf(source), readers: files.readers };
-  const blocks = scanBlocks(normalizeSource(source).split("\n"), 0, ctx);
+  const blocks = scanBlocks(documentLines(source), 0, ctx);
   resolveTableSources(ctx, files);
-  resolveViewSources(ctx, {});
   resolveDataSources(ctx, files);
+  resolveViewSources(ctx, {});
   return { blocks, ctx };
 }
 
@@ -3131,7 +3302,7 @@ function validateCoordRef(ref: Ctx["refs"][number], children: Block[], ctx: Ctx,
     block = { kind: "block", type: "meta", mode: "data", classes: [], attrs: {}, data: view.value as Record<string, Value> };
   } else {
     if (!ctx.ids.has(nameKey(base))) return err("unresolved-reference", `unresolved reference \`#${base}\``);
-    const site = findBlockSite(children, base);
+    const site = siteIndex(children, true).get(nameKey(base));
     block = site ? site.siblings[site.index]! : null;
     if (!block) return err("unresolved-reference", `unresolved reference \`#${base}\``);
   }
@@ -3141,8 +3312,10 @@ function validateCoordRef(ref: Ctx["refs"][number], children: Block[], ctx: Ctx,
   const doc = ref.doc;
   const rebase = doc === undefined ? undefined
     : (src: string) => (src.startsWith("#") ? `${doc}${src}` : relJoinPath(relDirPath(doc), src));
-  // §3.3: a coordinate on a block whose data is remote defers with it.
-  if (defers(block)) return true;
+  // §3.3: a coordinate on a block whose data is remote defers with it. One on
+  // a block whose body did not parse has nothing to be checked against, and
+  // the block has said why.
+  if (defers(block) || PARSE_FAILED.has(block)) return true;
   const hit = projectCoord(block, path, rebase);
   if (!hit.ok) return err("unresolved-reference", `\`${written}\`: ${hit.why}`);
   // §5.2: a projection — inline or an embed's `src=` — may stand for one value
@@ -3547,13 +3720,12 @@ function recordsToTable(value: DataValue, attrs: Record<string, Value>, line: nu
     ctx.diags.push({ severity: "error", code: "chart-data-not-records", message: `geml-chart: ${msg}`, line });
     return null;
   };
-  if (!Array.isArray(value) || value.length === 0) return fail("data target is not a non-empty record array");
-  const columns: string[] = [];
-  for (let i = 0; i < value.length; i++) {
-    const r = value[i];
-    if (r === null || typeof r !== "object" || Array.isArray(r)) return fail(`record ${i + 1} is not an object`);
-    for (const k of Object.keys(r)) if (!columns.includes(k)) columns.push(k);
-  }
+  // §7.1: the relation §6.1 reads from a record array — one projection for a
+  // view and a chart, so column checks and rendering stay single-sourced.
+  const made = relationOfRecords(ctx.recordRelations ??= new Map(), value);
+  if ("fault" in made) return fail(`data target is no record array: ${made.fault}`);
+  if (made.diag) { ctx.diags.push({ ...made.diag, line }); return null; }
+  const records = value as { [k: string]: DataValue }[];
   // Only the channels this chart TYPE reads are "referenced" (§7.1): a stray
   // size= on a bar chart is buildChart's chart-unused-channel WARNING, and the
   // projection must not turn it into an error a table source would not raise.
@@ -3567,23 +3739,15 @@ function recordsToTable(value: DataValue, attrs: Record<string, Value>, line: nu
     if (typeof v === "string") for (const name of v.split(",").map((s) => s.trim()).filter(Boolean)) channels.push(name);
   }
   for (const col of channels) {
-    for (let i = 0; i < value.length; i++) {
-      const v = (value[i] as { [k: string]: DataValue })[col];
-      if (v === undefined || v === null || typeof v === "object") {
+    for (let i = 0; i < records.length; i++) {
+      const v = Object.hasOwn(records[i]!, col) ? records[i]![col] : undefined;
+      // §6.1: `null` is an empty cell of the relation, as it is for a view.
+      if (v === undefined || (v !== null && typeof v === "object")) {
         return fail(`column \`${col}\` is missing or non-scalar in record ${i + 1}`);
       }
     }
   }
-  const rows: TableCell[][] = value.map((r) => columns.map((c) => {
-    const v = (r as { [k: string]: DataValue })[c];
-    const text = v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
-    // Data, not prose: cells carry plain-text inlines, never inline-parsed —
-    // the same treatment `format=csv` cells get (a `*` in a value is a `*`).
-    const cell: TableCell = { text, inlines: text === "" ? [] : [{ type: "text", value: text }] };
-    if (typeof v === "number" && Number.isFinite(v)) cell.value = v;
-    return cell;
-  }));
-  return { header: true, columns, align: columns.map(() => undefined), rows };
+  return made.model;
 }
 
 // §7: resolve every geml-chart against its referenced table. Runs after the
@@ -3612,6 +3776,8 @@ function resolveCharts(ctx: Ctx, opts: ParseOptions): void {
         if (projected === null) continue; // reported by the projection
         table = projected;
       }
+      // The target's body did not parse: `data-parse` at the block is the whole story.
+      if (!table && ctx.dataFailed?.has(nameKey(id))) continue;
       if (!table && ctx.dataSrcPending?.has(id)) {
         // GEP-0005: the target is a `data` block whose `src=` is render-time
         // (http, or no resolver) — defer exactly like a src table with no
@@ -3664,9 +3830,16 @@ function resolveCharts(ctx: Ctx, opts: ParseOptions): void {
         ctx.diags.push({ severity: "warning", code: "unchecked-cross-document-reference", message: `geml-chart: data target \`${ref}\` not checked (no document resolver)`, line });
         continue;
       }
-      const text = opts.resolveDoc(docPath);
-      if (text === null) { ctx.diags.push({ severity: "error", code: "unresolvable-document", message: `geml-chart: cannot resolve document \`${docPath}\``, line }); continue; }
-      const remote = tableFromDocument(text, id);
+      const remotes: NonNullable<Ctx["chartRemotes"]> = (ctx.chartRemotes ??= new Map());
+      const remoteKey = `${docPath}\u0000${nameKey(id)}`;
+      let remote: ReturnType<typeof tableFromDocument>;
+      if (remotes.has(remoteKey)) remote = remotes.get(remoteKey)!;
+      else {
+        const text = opts.resolveDoc(docPath);
+        if (text === null) { ctx.diags.push({ severity: "error", code: "unresolvable-document", message: `geml-chart: cannot resolve document \`${docPath}\``, line }); continue; }
+        remote = tableFromDocument(text, id);
+        remotes.set(remoteKey, remote);
+      }
       if (remote === null) { ctx.diags.push({ severity: "error", code: "unresolved-cross-document-reference", message: `geml-chart: unresolved reference \`${ref}\``, line }); continue; }
       if (remote === "not-a-table") { ctx.diags.push({ severity: "error", code: "chart-data-not-a-table", message: `geml-chart: data target \`${ref}\` is neither a table nor a data block`, line }); continue; }
       if ("records" in remote) {
@@ -3694,7 +3867,7 @@ function resolveCharts(ctx: Ctx, opts: ParseOptions): void {
 }
 
 export function parse(source: string, opts: ParseOptions = {}): Document {
-  const lines = normalizeSource(source).split("\n");
+  const lines = documentLines(source);
   const diags: Ctx["diags"] = [];
   const definedAt = new Map<string, number>();
   const meta = collectMeta(lines, diags, definedAt, opts.markdown);
@@ -3713,6 +3886,7 @@ export function parse(source: string, opts: ParseOptions = {}): Document {
     }
   }
   const ctx: Ctx = { diags, ids: new Map(), refs: [], meta, vocab: opts.vocab ?? vocabularyFor(meta), resolveDoc: opts.resolveDoc, readers: opts.readers, markdown: opts.markdown === true };
+  if (opts._borrowed !== undefined) ctx.budget = opts._borrowed;
   // §4 never checked a `=== meta` key, so a typo in one was silent — and with
   // GEP-0013 a vocabulary's keys became part of what it owns. The check is
   // OPT-IN per document, exactly as the attribute check is opt-in per type: it
@@ -3737,9 +3911,11 @@ export function parse(source: string, opts: ParseOptions = {}): Document {
   ctx.runIds = new Set([...proseRunTargets(children).keys()].map(nameKey));
   // Table sources first: a chart reads the build-time model of the table it
   // charts, so that model has to be filled before charts are resolved.
+  // Data files before views: a view may derive from a `data` block (§6.1),
+  // and one whose content is a `src=` file has no value until it is read.
   resolveTableSources(ctx, opts);
-  resolveViewSources(ctx, opts);
   resolveDataSources(ctx, opts);
+  resolveViewSources(ctx, opts);
   resolveCodeSources(ctx, opts);
   resolveCharts(ctx, opts);
   checkReservedMetaId(children, ctx);
@@ -4132,24 +4308,19 @@ function findEmbedTarget(blocks: Block[], id: string): Block[] | null {
 }
 
 function findDeclaredTarget(blocks: Block[], id: string): Block[] | null {
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i]!;
-    if (b.kind === "heading" && b.id !== undefined && nameKey(b.id) === nameKey(id)) {
-      const out: Block[] = [b];
-      for (let j = i + 1; j < blocks.length; j++) {
-        const next = blocks[j]!;
-        if (next.kind === "heading" && next.level <= b.level) break;
-        out.push(next);
-      }
-      return out;
-    }
-    if (b.kind === "block" && b.id !== undefined && nameKey(b.id) === nameKey(id)) return [b];
-    if (b.kind === "block" && b.children) {
-      const inner = findDeclaredTarget(b.children, id);
-      if (inner !== null) return inner;
-    }
+  // Through the tree's index (siteIndex): the walk this was cost one document
+  // per target, and a document of n projections cost n of them.
+  const site = siteIndex(blocks, false).get(nameKey(id));
+  if (site === undefined) return null;
+  const b = site.siblings[site.index]!;
+  if (b.kind !== "heading") return [b];
+  const out: Block[] = [b];
+  for (let j = site.index + 1; j < site.siblings.length; j++) {
+    const next = site.siblings[j]!;
+    if (next.kind === "heading" && next.level <= b.level) break;
+    out.push(next);
   }
-  return null;
+  return out;
 }
 
 // GEP 0010, model side. The span layer (proseRuns below) names runs for the CLI;
@@ -4364,16 +4535,41 @@ export function narrowToHead(span: Span, source?: string, o: WalkOptions = {}): 
   return { start: span.start, end: span.start + headLines(source, span.start, o) };
 }
 
-// How many lines the head at `start` takes: one, save a Markdown setext heading,
-// which is its paragraph and its underline (structureFor). Remembered for the
-// last document asked about, since a listing narrows every unit of one source.
-let lastHeads: { source: string; setext: Map<number, Setext> } | null = null;
-function headLines(source: string | undefined, start: number, o: WalkOptions): number {
-  if (source === undefined || o.markdown !== true) return 1;
-  if (lastHeads?.source !== source) {
-    lastHeads = { source, setext: structureFor(normalizeSource(source).split("\n"), true, (t) => REGISTRY.has(t)).setext };
+/**
+ * The head of the unit that starts at `start`, as every scanner reads it (§4):
+ * its text with a `\` fold undone, and how many PHYSICAL lines it takes.
+ * `lines` may carry their line endings.
+ *
+ * The edit layer counted a head as one line. A typed block whose opening line
+ * is folded — `=== data {#d \` / `format=json}` — then had its continuation
+ * line taken for the first line of its body, and its close for part of it: a
+ * cell write landed one line up, on the header; a coordinate into a value
+ * found no value; and `set --body` replaced the attributes and the close,
+ * past the guard that stops a body from planting a sibling.
+ */
+export function foldedHead(lines: readonly string[], start: number): { line: string; consumed: number } {
+  const first = stripEol(lines[start] ?? "");
+  if (!(first.endsWith("\\") && (first.startsWith("===") || first.startsWith("#")))) return { line: first, consumed: 1 };
+  const run = [first];
+  for (let k = start + 1; k < lines.length; k++) {
+    const next = stripEol(lines[k]!);
+    run.push(next);
+    if (!trimWhiteSpace(next).endsWith("\\")) break;
   }
-  const st = lastHeads.setext.get(start);
+  return foldFence(run, 0);
+}
+
+// How many lines the head at `start` takes: one, save a head folded over
+// several (foldedHead) and a Markdown setext heading, which is its paragraph
+// and its underline (structureFor). Remembered for the last document asked
+// about, since a listing narrows every unit of one source.
+let lastHeads: { source: string; setext?: Map<number, Setext>; lines?: string[] } | null = null;
+function headLines(source: string | undefined, start: number, o: WalkOptions): number {
+  if (source === undefined) return 1;
+  if (lastHeads?.source !== source) lastHeads = { source };
+  if (o.markdown !== true) return foldedHead(lastHeads.lines ??= source.split("\n"), start).consumed;
+  const setext = lastHeads.setext ??= structureFor(normalizeSource(source).split("\n"), true, (t) => REGISTRY.has(t)).setext;
+  const st = setext.get(start);
   return st === undefined ? 1 : st.end - start;
 }
 
@@ -4383,7 +4579,7 @@ function headLines(source: string | undefined, start: number, o: WalkOptions): n
 // round-trip invariant `get X --body | set X --body` leaving the file
 // byte-identical, and two copies of this judgement is exactly how that breaks.
 export function closeFenceLine(lines: string[], span: Span): string | null {
-  const open = FENCE_OPEN.exec(stripEol(lines[span.start] ?? ""));
+  const open = FENCE_OPEN.exec(foldedHead(lines, span.start).line);
   if (!open) return null;
   const lastText = trimSpaceTabEnd(stripEol(lines[span.end - 1] ?? ""));
   const bid = idOf(open[3] ? parseAttrs(open[3]) : undefined);
@@ -4436,6 +4632,37 @@ export function sliceUnit(source: string, span: Span, part: UnitPart = "whole", 
 // Returns the containing sibling array and index, not just the node: the model
 // is FLAT — a heading does not own its section; the section's prose and blocks
 // are its FOLLOWING SIBLINGS — so a section consumer needs the array.
+// Where each id of a finished tree sits, built once per tree: the first block
+// or heading that carries the id, in document order — what findBlockSite
+// answers, without its walk. The resolve passes ask once per reference, and a
+// walk of the whole document for each made n references cost n documents
+// (560 KB of references took twelve seconds). `lists` says whether a list
+// item's own blocks are looked into, as findBlockSite does; an inline
+// projection's target is never looked for there.
+type BlockSite = { siblings: Block[]; index: number };
+const SITE_INDEX = [new WeakMap<Block[], Map<string, BlockSite>>(), new WeakMap<Block[], Map<string, BlockSite>>()];
+function siteIndex(blocks: Block[], lists: boolean): Map<string, BlockSite> {
+  const cache = SITE_INDEX[lists ? 1 : 0]!;
+  let index = cache.get(blocks);
+  if (index === undefined) {
+    const made = new Map<string, BlockSite>();
+    (function walk(bs: Block[]): void {
+      for (let i = 0; i < bs.length; i++) {
+        const b = bs[i]!;
+        if ((b.kind === "heading" || b.kind === "block") && b.id !== undefined) {
+          const key = nameKey(b.id);
+          if (!made.has(key)) made.set(key, { siblings: bs, index: i });
+        }
+        if (b.kind === "block" && b.children) walk(b.children);
+        if (lists && b.kind === "list") for (const it of b.items) if (it.children) walk(it.children);
+      }
+    })(blocks);
+    index = made;
+    cache.set(blocks, index);
+  }
+  return index;
+}
+
 export function findBlockSite(blocks: Block[], id: string): { siblings: Block[]; index: number } | undefined {
   const key = nameKey(id);
   for (let i = 0; i < blocks.length; i++) {

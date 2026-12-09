@@ -120,6 +120,60 @@ test("Origin: absent passes, localhost passes by default, a stranger is 403, the
   assert.ok(originAllowed("https://x.example", { ALLOWED_ORIGINS: "https://x.example:443" }), "the scheme's default port matches an explicit one");
 });
 
+test("round 7: a body that declares no length is read no further than the cap", async () => {
+  // `request.text()` buffered the whole of a chunked body before its size was
+  // measured: 16 MiB pulled to answer 413 under a 256 KiB cap.
+  const CHUNK = 64 * 1024, TOTAL = 16 * 1024 * 1024, MAX = 256 * 1024;
+  let pulled = 0;
+  let cancelled = false;
+  const body = new ReadableStream({
+    pull(c) { if (pulled >= TOTAL) { c.close(); return; } pulled += CHUNK; c.enqueue(new Uint8Array(CHUNK).fill(0x20)); },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+  const req = new Request(URL_, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body, duplex: "half" });
+  const res = await worker.fetch(req, { MAX_BODY_BYTES: String(MAX) }, {});
+  assert.equal(res.status, 413);
+  assert.ok(pulled <= MAX + 2 * CHUNK, `pulled ${pulled} bytes under a cap of ${MAX}`);
+  assert.equal(cancelled, true, "the rest of the body is cancelled, not drained");
+
+  // A streamed body inside the cap is read whole, and a multi-byte character
+  // split across two chunks is still one character.
+  const text = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", note: "é😀" } });
+  const bytes = new TextEncoder().encode(text);
+  const cut = bytes.indexOf(0xf0) + 2; // inside the four bytes of 😀
+  const parts = [bytes.slice(0, cut), bytes.slice(cut)];
+  const small = new ReadableStream({ pull(c) { const p = parts.shift(); if (p) c.enqueue(p); else c.close(); } });
+  const ok = await worker.fetch(new Request(URL_, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: small, duplex: "half" }), {}, {});
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).result.protocolVersion, "2025-06-18");
+  // No body at all is an empty one: a parse error, not a crash.
+  const none = await worker.fetch(new Request(URL_, { method: "POST", headers: { accept: "application/json, text/event-stream" } }), {}, {});
+  assert.equal(none.status, 400);
+});
+
+test("round 7: a result past the result cap is the tool's error, and a write still fits under it", async () => {
+  // The request cap bounded what came in and nothing bounded what went out: a
+  // 1.76 MB document's JSON model is 112 MB, in an isolate that holds 128.
+  const big = Array.from({ length: 400 }, (_, i) => `=== note {#n${i}}\ntext ${i}\n===\n`).join("\n");
+  const call = (name, args, e) => worker.fetch(new Request(URL_, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name, arguments: args } }) }), e, {}).then((r) => r.json());
+  const capped = { MAX_RESULT_BYTES: String(4 * big.length) };
+  const model = await call("geml_to", { source: big, to: "json" }, capped);
+  assert.equal(model.result.isError, true);
+  assert.match(model.result.content[0].text, /larger than this server returns .*geml_get/);
+  assert.ok(JSON.stringify(model).length < 1000, "the refusal carries none of the result");
+  // The same call under the default cap answers, and a write — whose result is the document — fits under four times its size.
+  const free = await call("geml_to", { source: big, to: "json" }, {});
+  assert.notEqual(free.result.isError, true);
+  assert.ok(free.result.content[0].text.length > 4 * big.length);
+  const write = await call("geml_set", { source: big, id: "n7", body: "=== note {#n7}\nchanged\n===\n" }, capped);
+  assert.notEqual(write.result.isError, true, JSON.stringify(write).slice(0, 300));
+  assert.match(JSON.stringify(write), /changed/);
+  // A multi-byte result is measured in bytes, not characters.
+  const wide = "é".repeat(3000);
+  const tight = await call("geml_get", { source: `=== note {#a}\n${wide}\n===\n`, id: "a" }, { MAX_RESULT_BYTES: "5000" });
+  assert.equal(tight.result.isError, true);
+});
+
 test("body size: over the cap is 413, by Content-Length or by counting", async () => {
   const small = { MAX_BODY_BYTES: "64" };
   const big = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "geml_list", arguments: { source: "x".repeat(200) } } });

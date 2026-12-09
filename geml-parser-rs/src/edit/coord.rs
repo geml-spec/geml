@@ -4,6 +4,8 @@
 //! model; a write is planned as the block's new body, which the caller puts
 //! back between the fences through the same guarded splice `set --body` uses.
 
+use std::sync::Arc;
+
 use crate::json::{self, quote, to_json, Value};
 use crate::model::{Block, Cell, Item, Mode, Table};
 use crate::num::es_string;
@@ -61,11 +63,11 @@ fn attr_str(block: &Block, key: &str) -> Option<String> {
     }
 }
 
-fn delim_of(block: &Block) -> String {
-    match attr_str(block, "delim") {
-        Some(d) if d.chars().count() == 1 => d,
-        _ => ",".to_string(),
-    }
+/// The delimiter this table's data body is READ on (§6), from the reader's
+/// own function: `delim=` re-splits a `tsv` body too, and one that is not one
+/// character leaves the format's own.
+fn delim_of(block: &Block, format: &str) -> String {
+    crate::table::table_delimiter(format, block.attr("delim")).unwrap_or_else(|(natural, _)| natural).to_string()
 }
 
 /// The one column namespace (§6): a header name, or the letter that IS the
@@ -97,11 +99,14 @@ pub fn escape_cell_pipes(text: &str) -> String {
 }
 
 /// A row printed back as one line, in the body form the block was written in.
-fn row_text(block: &Block, cells: &[Cell]) -> String {
+fn row_text(block: &Block, cells: &[Arc<Cell>]) -> String {
     let texts: Vec<&str> = cells.iter().map(|c| c.text.as_str()).collect();
     match attr_str(block, "format").as_deref() {
-        Some("tsv") => texts.join("\t"),
-        Some("csv") => texts.join(&format!("{} ", delim_of(block))),
+        // A tab stands alone between cells; any other delimiter is followed by a space.
+        Some(f @ ("csv" | "tsv")) => match delim_of(block, f) {
+            tab if tab == "\t" => texts.join(&tab),
+            d => texts.join(&format!("{d} ")),
+        },
         _ => format!("| {} |", texts.iter().map(|t| escape_cell_pipes(t)).collect::<Vec<_>>().join(" | ")),
     }
 }
@@ -112,7 +117,7 @@ fn columns_list(table: &Table) -> String {
 
 fn project_table(block: &Block, table: &Table, path: &[CoordStep]) -> Result<Hit, String> {
     let first = &path[0];
-    let (cells, what_row): (&[Cell], String) = match first {
+    let (cells, what_row): (&[Arc<Cell>], String) = match first {
         CoordStep::Index(n) => {
             if *n < 1 {
                 return Err(format!("a row index starts at 1 (the header is not a row), so `{}` addresses nothing", step_text(first)));
@@ -141,7 +146,7 @@ fn project_table(block: &Block, table: &Table, path: &[CoordStep]) -> Result<Hit
             let Some(ci) = column_index(table, name) else {
                 return Err(format!("this table has no column `{name}` (it has {})", columns_list(table)));
             };
-            let column: Vec<&Cell> = table.rows.iter().filter_map(|r| r.get(ci)).collect();
+            let column: Vec<&Arc<Cell>> = table.rows.iter().filter_map(|r| r.get(ci)).collect();
             return Ok(Hit {
                 text: column.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join("\n"),
                 json: Value::Array(column.iter().map(|c| cell_json(c)).collect()),
@@ -150,7 +155,7 @@ fn project_table(block: &Block, table: &Table, path: &[CoordStep]) -> Result<Hit
         }
     };
     if path.len() == 1 {
-        return Ok(Hit { text: row_text(block, cells), json: Value::Array(cells.iter().map(cell_json).collect()), shape: Shape::Row });
+        return Ok(Hit { text: row_text(block, cells), json: Value::Array(cells.iter().map(|c| cell_json(c)).collect()), shape: Shape::Row });
     }
     let second = &path[1];
     let CoordStep::Key(name) = second else {
@@ -227,7 +232,7 @@ pub fn project_value(value: &Value, path: &[CoordStep]) -> Result<Hit, String> {
 
 fn no_value_tree(block: &Block) -> String {
     let fmt = attr_str(block, "format").unwrap_or_else(|| "json".to_string());
-    if matches!(fmt.as_str(), "json" | "jsonl" | "yaml" | "edn") {
+    if matches!(fmt.as_str(), "json" | "jsonl" | "csv" | "tsv" | "yaml" | "edn") {
         format!("this `data` block's body did not parse as `{fmt}`, so it has no value tree to address")
     } else {
         format!("this `data` block declares `format={fmt}`, which this processor keeps raw — there is no value tree to address")
@@ -519,8 +524,8 @@ fn write_table(block: &Block, table: &Table, path: &[CoordStep], value: &str, bo
         return Err(format!("this table has no column `{name}` (it has {})", columns_list(table)));
     };
     let fmt = attr_str(block, "format");
-    if matches!(fmt.as_deref(), Some("csv") | Some("tsv")) {
-        let d = if fmt.as_deref() == Some("tsv") { "\t".to_string() } else { delim_of(block) };
+    if let Some(f @ ("csv" | "tsv")) = fmt.as_deref() {
+        let d = delim_of(block, f);
         if value.contains(&d) {
             let shown = if d == "\t" { "a tab".to_string() } else { format!("`{d}`") };
             return Err(format!("that value contains {shown}, the delimiter this body splits on, so writing it would re-split the row — use a visual pipe grid, or `delim=` another character"));

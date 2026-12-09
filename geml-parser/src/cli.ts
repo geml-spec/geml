@@ -54,7 +54,8 @@ import { confinedFile, profileIoFor } from "./host-fs.js";
 // module, so a new node:* import here can no longer break the extension build
 // (it did three times in one day: node:os for homedir, pageAssets, renameSync).
 
-import { readFileSync, writeFileSync, realpathSync, statSync, existsSync, mkdirSync, readdirSync, copyFileSync, renameSync } from "node:fs";
+import { readFileSync, writeFileSync, realpathSync, statSync, existsSync, mkdirSync, readdirSync, copyFileSync, renameSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { expandCorpus, loadStylesheet, resolveStyle, type StyleLoadOptions } from "./style-resolve.js";
 import { basename, dirname, isAbsolute, join, relative, sep, resolve as resolvePath } from "node:path";
 import { homedir } from "node:os";
@@ -73,7 +74,7 @@ import {
   revert, selectUnits, set, transform, unitNode,
 } from "./verbs.js";
 import { docOptsFor, fsFiles, gemlFilesUnder, historyError, obsidianVaultAbove, resolverFor } from "./host-fs.js";
-import { liftReaderFlags, loadReaders } from "./readers-node.js";
+import { liftReaderFlags, loadReaders, readerFlagFromGlob } from "./readers-node.js";
 import type { FormatReader } from "./geml.js";
 
 const USAGE = `geml — GEML reference CLI
@@ -1801,9 +1802,17 @@ function installOtherTools(src: string, installedAt: string, dryRun: boolean): {
       if (dryRun) { console.log(`${t.name.padEnd(6)} would ${s >= 0 ? "refresh" : "add"} the skill block -> ${t.file}`); continue; }
       // Atomic: this file can hold the person's own rules, and a half-written
       // one would destroy them. Write beside it, then rename over.
-      const tmp = `${t.file}.geml-tmp`;
-      writeFileSync(tmp, next);
-      renameSync(tmp, t.file);
+      // Created exclusively (`wx`) under a name nobody could have planted: a
+      // predictable `AGENTS.md.geml-tmp` that is a symbolic link was written
+      // THROUGH, which overwrote whatever it pointed at with this file's text.
+      const tmp = `${t.file}.geml-tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+      try {
+        writeFileSync(tmp, next, { flag: "wx" });
+        renameSync(tmp, t.file);
+      } catch (err) {
+        rmSync(tmp, { force: true });
+        throw err;
+      }
       console.log(`${t.name.padEnd(6)} ${s >= 0 ? "refreshed" : "added"} the skill block -> ${t.file}`);
       ok++;
     } catch (err) {
@@ -1960,6 +1969,11 @@ const entry = (() => {
     if ("error" in lifted) fail(lifted.error, 2);
     argv = lifted.args;
     if (lifted.paths.length > 0) {
+      // §9.1: a document never loads an engine — and neither does a directory's
+      // listing. See readerFlagFromGlob.
+      if (readerFlagFromGlob()) {
+        fail("a file named `--reader` is in this directory, so the `--reader` on this command line may have come from a shell glob (`geml check *`) and not from you; no module is loaded. Name the files, or run with `./*`.", 2);
+      }
       try { CLI_READERS = await loadReaders(lifted.paths); }
       catch (e) { fail(e instanceof Error ? e.message : String(e), 2); }
     }

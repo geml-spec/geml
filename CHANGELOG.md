@@ -28,6 +28,20 @@ and is released under `viewer-v*` tags.
 
 ## [Unreleased]
 
+- **Security audit, round 7 — the browser viewer.** A labeled close ends its
+  block at any fence length, so no fence the inliner picks keeps `=== #id`
+  inside the block: a fetched `.csv` holding `=== #d`, inlined into
+  `=== data {#d src=…}`, turned its remaining lines into blocks of the host
+  document — a heading, a link, an `embed` of a file the reader never asked
+  for. A source holding a line of that shape is left external. The static
+  media page (`tools/media-page.mjs`) escapes the document's title and a
+  `textarea`'s prefilled text, which were written into the page as markup.
+
+- **The browser viewer inlines a `.csv` or `.tsv` data source.** A `data`
+  block whose `src=` names one is fetched at render time and inlined with the
+  `format=` its extension names, as a `.jsonl` one is; it was read as `json`
+  and left external.
+
 - **A form block in the browser viewer reads as a form (geml-form/v1,
   GEP-0008).** Its fields were transparent controls with faint borders. A
   `form` is now a card: bold labels with a star on a required field,
@@ -56,6 +70,250 @@ and is released under `viewer-v*` tags.
   so anyone who reads `.geml` only on the web, and keeps the switch off, saw it
   again with each release. An update now opens nothing.
   *(`viewer-v1.4.2`, on its own track.)*
+
+## [1.14.0] — 2026-12-09
+
+- **A `data` block reads `csv` and `tsv`, and a record array is a `view`'s
+  source (§3.2, §6.1, §7.1).** `format=csv` / `format=tsv` reads delimited
+  text into records — the first row the header, every later row a map from
+  the header's cells to its own, every value a string. It is one fixed
+  reading, a table's data form with nothing to set: a line splits on `,` or a
+  tab and on nothing else, and `delim=` / `header=` stay a table's. A header
+  that names a column twice, and each row of another width, is `data-parse`.
+  A `src=` file ending `.csv` or `.tsv` is read by its extension, and a
+  reader handed to a run may claim neither those names nor those extensions.
+  A `view`'s `src=` now takes a `data` block whose value is a record array,
+  in this document or another: its columns are the records' keys where the
+  body first writes each (a JS object's reordering of `"2024"`-like keys is
+  undone), a missing key or `null` is an empty cell, and a `data` block with
+  no value tree in the run defers the view. In that relation a string that
+  spells a number is a number, so csv values filter, order, aggregate and
+  chart — and a chart over a record whose number is written as a string
+  (`"12"`) no longer stops at `chart-non-numeric-value`. A record array past
+  `table-cells` is `table-too-large` before a cell is built: a chart over N
+  records of one distinct key each used to build N × N cells. The page and
+  the Markdown export show a `src=` csv file's value as delimited text. The
+  Rust implementation follows the same rules; the suite gains 24 cases.
+
+- **A coordinate writes a table cell on the delimiter the body is read on.**
+  `set` and a row printed by `get` decided the delimiter themselves, and
+  disagreed with the reader in three cases: `format=tsv` with a `delim=`
+  (read on the `delim=`, written on a tab — the write was refused as "row 1
+  has 1 field"); a `delim=` outside the Basic Multilingual Plane (one
+  character to the reader, two to the TypeScript writer, which fell back to
+  `,`); and a `delim=` written as a digit (`delim=0`, a number to the
+  writer). One function now decides it for both, in TypeScript and in Rust;
+  the suite gains nine edit cases.
+
+- **Security audit, round 7 — what a tool call or a directory could make run
+  or write.** The MCP server confined the document it writes and then derived
+  the history sidecar's path by name: a `doc.gemlhistory` that is a symbolic
+  link put the history — which holds the document's text — wherever the link
+  pointed, outside `--root`, created there if it was dangling. A sidecar that
+  is a link is now neither read nor written, by the server or by `geml
+  history` and `geml revert`. `geml skill install` wrote the skill block to a
+  predictable `AGENTS.md.geml-tmp`; planted as a link in a project directory,
+  it was written through. The temp file is created exclusively under a random
+  name. A file literally named `--reader` sorts first in a directory, so
+  `geml check *` there loaded the next file as a module and ran it; `--reader`
+  is refused while such a file is in the working directory. The hosted MCP
+  worker buffered a body that declared no length before measuring it — sixty
+  times its cap — and now counts as it reads and cancels the rest.
+
+- **Security audit, round 7 — a block whose opening line is folded was edited
+  at the wrong lines.** The edit layer took a head for one line. With
+  `=== table {#t format=csv \` / `header=1}` a cell write landed one line up,
+  on the header; a coordinate into such a `data` block threw (TypeScript) or
+  panicked (Rust); and `set --body` took the continuation line and the close
+  for body, replacing the attributes and planting a sibling past the
+  block-count guard. Head, body and close are measured by the fold the
+  scanner reads (§4), in both implementations; twelve edit cases pin it.
+
+- **Security audit, round 7 — one text, one document.** A closing run could
+  be followed by anything JavaScript calls whitespace: `===` + U+00A0 (or
+  U+FEFF, U+3000, a form feed) closed a block in the TypeScript parser and
+  in no other, so what followed was live in one reading and code in another.
+  Only spaces and tabs may follow it, as they may follow a labeled close. A
+  ``` line in one `code` block's body paired with one in the next block's,
+  and every block between the two was prose to the TypeScript parser and a
+  block to the Rust one: the shield now walks a body as the scan does, so a
+  line inside a block pairs with none outside it (§3.1, "per body"). A `%%`
+  line holding U+2028 matched neither the hidden-line rule nor the paragraph
+  rule and was never consumed: five bytes ran the TypeScript parser out of
+  memory. And a line is a `%%` line whatever follows the marker (§3.1, §4):
+  `%%x` and `%%` + tab were hidden lines in TypeScript and paragraph text in
+  Rust, which read the grammar's `[ SP , text ]` to the letter; the grammar
+  now writes the space as optional, and Rust reads it so.
+
+- **Readings the two implementations disagreed on, settled and pinned.** Where
+  the spec already said it, TypeScript now reads as Rust did: a yaml scalar
+  that opens with a quote is a quoted scalar or nothing (`b: '` was the
+  string `'`); a number in `where=` carries its sign and exponent (`n > -1`
+  was refused) and one in a formula its exponent (`1e308` was `1` and a column
+  `e308`); a cell whose text spells a number past binary64's range is text
+  (`1e3080` sorted and summed as Infinity); a coordinate or a chart that reads
+  a `data` block whose body did not parse adds no diagnostic to the block's
+  own `data-parse`; and `null` in a column a chart reads is an empty cell, as
+  it is for a view. Where the spec was silent, it now says: `[[…#…]]` is a
+  reference whatever follows the `#`, so one that can name no block is
+  `unresolved-reference` and never literal text (Rust left it as text); a yaml
+  document may be one scalar on one line, as a JSON body may be one value
+  (TypeScript refused it); a formula takes a unary `+` and a `where=` number a
+  `+` sign (both refused them); and a shield's pair is an opening line —
+  indentation, three or more backticks, an optional info string — and the
+  first later line that is nothing but backticks at least as long (TypeScript
+  paired any two ``` lines). Shared cases pin each of them, and a differential
+  run of 229,555 small documents of fences and backtick lines reads the same
+  in both. Rust's `--to md` now writes a `geml-statechart` diagram as the
+  Mermaid the profile's §2.7 describes, byte for byte what TypeScript writes;
+  it wrote the body in a `geml-statechart` fence.
+
+- **More readings unified, each pinned by a shared case.** A reference's
+  target is on one line, its brackets nest, and the quoted string that opens a
+  coordinate step runs to its closing quote: `[[#d["a]"]]]` reaches the key
+  `a]` (TypeScript cut the target at the first `]`, and paired a `[[` with a
+  `]]` lines later). A link never nests in a link: of links written one inside
+  another the outermost is the link and the rest its text, as is a `[[…]]`
+  there (TypeScript nested them; an image, a projection and a footnote ref are
+  still read in a link's text). A number in a formula or in `where=` is one
+  §4 writes, and finite: `1.2.3` is an error (TypeScript read 1.2), `1e400` is
+  an error (TypeScript computed with an infinity), and in `where=` the sign
+  touches its digits (Rust took `n > - 1`). A block that is never closed ends
+  with its last line: the document's final line ending begins no line
+  (TypeScript kept an empty one in the body). In Markdown, a `[[…]]` that is
+  no wikilink is text — `[[|x#y]]` was read as a reference to a document
+  named `|x` — and a wikilink is on one line. For `geml-statechart`: the body
+  is read as a `data` block's JSON in TypeScript too, so a member name written
+  twice or a number past binary64 is `statechart-body`; `doc.geml#id` has one
+  definition (no white space, the first `#` after a path ending in `.geml`),
+  so `x.geml#h and more` is a sentence in both; and `--to md` draws a chart
+  whose guard is a reference, the edge labelled with the reference's id as
+  the profile's §2.6 says — neither implementation drew it. Three
+  implementations read 40,000 generated lines of reference and link shapes
+  alike.
+
+- **Four more readings settled, written into the spec and pinned — two of
+  them change what an existing document reads as.**
+  *A value is text.* What `{{key}}` is replaced by is literal text wherever it
+  lands: no character of it is markup, an escape or a delimiter. TypeScript
+  substituted first and read the result, so a meta value `*x*` was emphasis,
+  one reading `[t](u)` was a link, and one holding `]` cut a link's text short
+  — a document that relied on markup inside a meta value now shows that markup
+  as characters. And `{{key}}` is read wherever it stands in flow text: in a
+  link's destination, an image's source, a reference's target and a
+  footnote's id as well (`[docs](https://example.test/{{version}}/)`), where
+  Rust left it unread — but not in the attribute object after a link, where
+  TypeScript substituted it. A list item's task marker is read from the text
+  as written.
+  *A line end is where a hard break is.* A `\` that ends the last line of a
+  paragraph or a list item is a hard break, as one ending any other line of
+  it (Rust kept a backslash). One that closes a heading's text or a table
+  cell's stands at no line end and is a backslash: TypeScript made a break of
+  it, so a cell `C:\dir\` lost its last character in every rendering. A fence
+  or heading line that ends with `\` and has no line after it folds with
+  nothing (Rust kept the `\`, and read `=== note {#a}\` at a document's end
+  as a paragraph).
+  *A footnote reference is one whatever its id.* The id is what stands
+  between `[^` and the first `]` on the line, trimmed: `[^my note]` is a
+  footnote that does not resolve, never text (Rust read only a NAME;
+  TypeScript balanced brackets and took an empty id from `[^]`).
+  *In Markdown, a wikilink that names a GEML document keeps GEML's check with
+  no fragment too* (Rust skipped it).
+  The serializers follow: a hard break that ends a paragraph or a list item
+  is written as the `\` ending its line — it was followed by a blank line,
+  which under a list item made the list loose — and a list item that only
+  opens like a task marker keeps its escape (`- \[x] …` came back as a task).
+  Thirty shared cases pin these; three implementations read 60,000
+  generated documents of them alike, and both parsers 30,000 Markdown lines.
+
+- **Security audit, round 7 — what reached a reader.** Inside embedded
+  content a relative link is joined onto the document's directory, and `a/` +
+  `../javascript:alert(1)` is `javascript:alert(1)`: `--to html` wrote it as
+  a live `href`. A link's and a picture's rebased destination now pass the
+  scheme gate, as every other composed URL did. In `--to md`: a statechart
+  title holding a bare CR closed its Mermaid fence; a code span whose
+  delimiters are indented past three spaces was no fence to Markdown, and one
+  holding a line that opens an HTML block was interrupted by it; a control
+  character ended a destination, leaving the rest of it a link; `[^1](…)` and
+  `[text](…)` inside math read as links. Each is written so that Markdown
+  reads what GEML read — a code span's line endings as the spaces Markdown
+  makes of them. A statechart's Mermaid aliases no longer collide with a
+  state named `s0`, and a label clipped inside a character outside the BMP,
+  or a title holding a lone surrogate, no longer throws from the download
+  link (`--to html` wrote nothing).
+
+- **Security audit, round 7 — work a small document could demand.** In
+  TypeScript: the line of every number in a `json` or `edn` body was counted
+  from the top (120 KB, 15 s); `/0+$/` on a literal's digits (200 KB, 15 s)
+  and an EDN number pattern (80 KB, 7 s) backtracked; every chart built its
+  data block's relation again, and every view of another document's data
+  block read and rebuilt it, budget spent or not; a `geml-statechart` body
+  was parsed with no depth bound and its guards walked by recursion (90 KB
+  overflowed the stack in `check`, `--to html` and `--to md`), and a guard n
+  transitions share was checked n times (900 KB, 42 s); `--to geml` looked
+  for each unclosed `===` open's close to the end of the file; a tree a
+  `--reader` module returned was walked by recursion with no depth bound; a
+  form's pointers each scanned its members; nested emphasis had no bound, and
+  four thousand levels overflowed the renderer and the serializer; NFD of an
+  id of combining marks is quadratic in the platform (80 KB, 4 s); and
+  `replace` rebuilt a set of every id for each id. In Rust: a `pattern=` of
+  two thousand nested groups aborted the process in the regular-expression
+  compiler, and an address `=== a @é` panicked every addressed verb on a
+  character count used as a byte index; the same per-number line count,
+  relation rebuilt per view and per chart (a chart also copied its table),
+  and shared guard checked per transition. Each is linear now, or bounded:
+  a statechart body by `data-depth`, emphasis by the inline nesting bound
+  (`inline-nesting-too-deep`, the pair left literal), a pattern by 200 nested
+  groups in both implementations. A guard that several transitions name by
+  reference is also REPORTED once (geml-statechart §2.5): what is wrong with
+  it is said for the first transition that names it — said for each, 43 KB of
+  chart gave a million diagnostics. Four more, found in the same round and
+  fixed before the release: a reference, an inline projection and an embed
+  each walked the whole document for their target, and now ask one index of
+  the tree (473 KB of projections: 5 s to 0.13 s); `revert --rev changed`
+  rebuilt every revision from the nearest keyframe and now steps down the
+  chain once; a document read for a `src=doc.geml#id` spends its host's budget
+  of borrowed cells and not a fresh one of its own (forty small documents over
+  one large file held 2.8 GB); and an EDN body written back by a coordinate
+  edit lines a nested map up under its key only up to column 80 — lined up
+  without end, 36 KB of maps nested under long keys came back as 2 MB, and
+  66 KB as 95 MB. And a URL scheme is looked for no further than one can
+  run: TypeScript stripped the whole string of controls and spaces before
+  matching, on every call, and a `[[` that fails to be a reference asks with
+  everything up to its `]]` — 27,000 nested `[[a:` (158 KB) took 1.4 s and
+  316 KB took 5.6 s, where they now take 9 ms.
+
+- **Empty cells are one cell.** A row is padded to the column count, and a
+  record that lacks a key has an empty cell there, so a thousand records of
+  one distinct key each are a million cells, all but a thousand of them empty:
+  11 KB of text held about 150 MB, once per block, inside the `table-cells`
+  bound. Every empty cell of a table or relation is now the same frozen
+  object, and the one pass that writes a cell (`compute=`) takes a cell of its
+  own first: the same document holds about 16 MB. In Rust a row is now
+  `Vec<Arc<Cell>>` (`model::Row`) with one shared empty cell — a change to the
+  crate's public model type — and the same block and view peak at 37 MB
+  where they took 202.
+
+- **The hosted MCP worker caps its results.** `MAX_RESULT_BYTES` (default
+  8 MiB, four times the request cap) bounds what a call answers with: a write
+  returns the whole document and fits, while a read that multiplies its input
+  — a 1.76 MB document's JSON model is 112 MB — comes back as that tool's
+  error, telling the caller to read one block with `geml_get`. The request
+  cap stays at 2 MiB and is documented as the knob to raise where the runtime
+  has room. A list numbered past the integers is
+  written as its number (Rust wrote `-9223372036854775808.`), and an index
+  past a 32-bit `usize` is past the end (wasm read element 0).
+
+- **Security audit, round 7 — the release workflows.** Round 6 split each
+  publishing workflow so that the job holding a secret runs no install. Each
+  still ran what the other job handed it: the site archive was extracted
+  whole into a checkout holding the deploy key (a `.git/hooks/pre-commit` in
+  it ran on commit), `npm publish` took an artifact name that could be a
+  directory (its `prepublishOnly` ran with the token), and `npx` resolved the
+  publishing tools from the directory the artifact was extracted into. The
+  archive's members are named and no hook runs; the tarball must be the
+  package's own, a regular file, published with `--ignore-scripts`; and the
+  two extension stores are published from an empty directory.
 
 ## [1.13.1] — 2026-11-10
 

@@ -43,13 +43,38 @@ impl Part {
     }
 }
 
-/// Whether the last line of a span closes the fence its first line opens:
+/// The head of the unit that starts at `start`, as the scanner reads it (§4):
+/// its text with a `\` fold undone, and how many physical lines it takes.
+///
+/// The edit layer counted a head as one line. A typed block whose opening line
+/// is folded then had its continuation line taken for the first line of its
+/// body, and its close for part of it: a cell write landed on the header, a
+/// coordinate into a value indexed an empty tree, and `set --body` replaced
+/// the attributes and the close, past the guard against a planted sibling.
+pub fn folded_head(lines: &[&str], start: usize) -> (String, usize) {
+    let first = strip_eol(lines.get(start).copied().unwrap_or(""));
+    let mut logical = first.to_string();
+    let mut used = 1;
+    if !(first.starts_with("===") || first.starts_with('#')) {
+        return (logical, used);
+    }
+    while logical.ends_with('\\') && start + used < lines.len() {
+        logical.pop();
+        logical.truncate(logical.trim_end().len());
+        logical.push(' ');
+        logical.push_str(strip_eol(lines[start + used]).trim());
+        used += 1;
+    }
+    (logical, used)
+}
+
+/// Whether the last line of a span closes the fence its head opens:
 /// an equal-length `=` run, or the labeled close `=== #id`.
 pub fn has_close_fence(lines: &[&str], span: Span) -> bool {
     if span.end == 0 || span.end > lines.len() || span.start >= span.end {
         return false;
     }
-    let Some(open) = parse_fence_open(strip_eol(lines[span.start])) else { return false };
+    let Some(open) = parse_fence_open(&folded_head(lines, span.start).0) else { return false };
     let last = trim_space_tab_end(strip_eol(lines[span.end - 1]));
     if last.chars().all(|c| c == '=') && last.len() == open.len {
         return true;
@@ -68,10 +93,11 @@ pub fn narrow_to_body(ix: &Indexed, lines: &[&str], span: Span) -> Span {
     Span { start, end: end.max(start) }
 }
 
-/// How many lines the head at `start` takes: one, save a Markdown setext
-/// heading, whose text and underline are both its head.
+/// How many lines the head at `start` takes: one, save a head folded over
+/// several (§4) and a Markdown setext heading, whose text and underline are
+/// both its head.
 pub fn head_lines(ix: &Indexed, start: usize) -> usize {
-    ix.all.iter().find(|a| a.unit.kind == Kind::Heading && a.unit.span.start == start).map_or(1, |a| a.unit.head)
+    ix.all.iter().find(|a| matches!(a.unit.kind, Kind::Heading | Kind::Block) && a.unit.span.start == start).map_or(1, |a| a.unit.head.max(1))
 }
 
 /// A section's intro: its body up to the first nested heading.

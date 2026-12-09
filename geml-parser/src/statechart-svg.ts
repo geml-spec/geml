@@ -56,15 +56,24 @@ export function textWidth(s: string, size: number, mono = false): number {
   return w;
 }
 
-const clip = (s: string, max = LABEL_MAX): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+// Clipped between characters, never inside one: a cut through an astral
+// character left a lone surrogate in the picture, and `encodeURIComponent`
+// throws on one — the page was never written.
+const clip = (s: string, max = LABEL_MAX): string => {
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max - 1);
+  return `${/[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
+};
 
 /** A guard label on one line, or two when it is long: broken at a comma or a space, the rest clipped. */
 export function wrapLabel(label: string): string[] {
   if (label.length <= PILL_CHARS) return [label];
   const cut = Math.max(label.lastIndexOf(", ", PILL_CHARS), label.lastIndexOf(" ", PILL_CHARS));
   const at = cut > 6 ? cut : PILL_CHARS;
-  const first = label.slice(0, at).replace(/,\s*$/, "");
-  const rest = label.slice(at).replace(/^[,\s]+/, "");
+  // `at` may fall inside an astral character when no space or comma is near.
+  const split = /[\ud800-\udbff]/.test(label[at - 1] ?? "") ? at - 1 : at;
+  const first = label.slice(0, split).replace(/,\s*$/, "");
+  const rest = label.slice(split).replace(/^[,\s]+/, "");
   return [first, clip(rest, PILL_CHARS)];
 }
 
@@ -488,5 +497,8 @@ export function statechartSvg(model: StatechartModel, opts: SvgOptions = {}): st
 
 /** A `data:` URL of the picture, for a download link that needs no script. */
 export function statechartSvgDataUrl(svg: string): string {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  // A lone surrogate — a title can carry one as `"\ud800"` — is no text, and
+  // `encodeURIComponent` throws on it; it is written as U+FFFD, as §0.5 reads one.
+  // (Under the `u` flag a paired surrogate is one code point, so only a lone one is in category Cs.)
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.replace(/\p{Cs}/gu, "\ufffd"))}`;
 }

@@ -129,5 +129,33 @@
       "inexact-number:warning",
       "inexact-number:warning"
     ]
+  },
+  {
+    "name": "a document may be one scalar, as a JSON body may be one value",
+    "geml": "=== data {#d format=yaml}\njust text\n===\n\n=== data {#n format=yaml}\n42\n===\n\n=== data {#q format=yaml}\n---\n'quoted'\n===\n\n=== data {#e format=yaml}\n[]\n===\n",
+    "want": "data(\"just text\") data(42) data(\"quoted\") data([])",
+    "diagnostics": []
+  },
+  {
+    "name": "a scalar that opens with a quote is a quoted scalar or nothing: an unclosed one, and text after one, are outside the subset",
+    "geml": "=== data {#d format=yaml}\nb: '\n===\n\n=== data {#e format=yaml}\nb: \"x\n===\n\n=== data {#f format=yaml}\nb: 'x' y\n===\n\n=== data {#g format=yaml}\n- 'a'b'\n===\n\n=== data {#h format=yaml}\nb: \"a\\qb\"\n===\n",
+    "want": "block:data block:data block:data block:data block:data",
+    "diagnostics": [
+      "data-parse:error",
+      "data-parse:error",
+      "data-parse:error",
+      "data-parse:error",
+      "data-parse:error"
+    ]
+  },
+  {
+    "name": "a double-quoted scalar reads YAML's escapes — `\\x41`, `\\e`, `\\0`, `\\U0001F600` — and one YAML does not have, half a surrogate pair, or a code point past U+10FFFF is outside the subset",
+    "geml": "=== data {#a format=yaml}\ns: \"\\x41\\e\\0\\a\\v\\ \\/\\u00e9\\ud83d\\ude00\\U0001F600\\t\"\n===\n\n=== data {#b format=yaml}\ns: \"a\\qb\"\n===\n\n=== data {#c format=yaml}\ns: \"\\ud800\"\n===\n\n=== data {#d format=yaml}\ns: \"\\U00110000\"\n===\n",
+    "want": "data({\"s\":\"A\\u001b\\u0000\\u0007\\u000b /é😀😀\\t\"}) block:data block:data block:data",
+    "diagnostics": [
+      "data-parse:error",
+      "data-parse:error",
+      "data-parse:error"
+    ]
   }
 ]

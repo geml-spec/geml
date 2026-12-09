@@ -62,7 +62,7 @@ fn a_data_route_is_the_blocks_value() {
         geml::project(&d),
         r##"data([{"n":2},{"n":3}]) data({"name":"geml","yes":"no"}) data({"k":[7]}) ref("#log[0][\"n\"]" -> "2") " " ref("#conf[\"yes\"]" -> "no") " " ref("#one[\"k\"][0]" -> "7") block:diagram"##
     );
-    let bad = "=== data {src=data/broken.jsonl}\n===\n\n=== data {src=data/log.jsonl#L3-5}\n===\n\n=== data {src=data/gone.json}\n===\n\n=== data {src=data/raw.json format=toml}\n===\n\n=== data {src=data/raw.json format=csv}\n===\n\n=== data {src=data/log.jsonl#L2-}\n===\n\n=== data {src=\"https://x/a.json\"}\n===\n";
+    let bad = "=== data {src=data/broken.jsonl}\n===\n\n=== data {src=data/log.jsonl#L3-5}\n===\n\n=== data {src=data/gone.json}\n===\n\n=== data {src=data/raw.json format=toml}\n===\n\n=== data {src=data/raw.json format=ini}\n===\n\n=== data {src=data/log.jsonl#L2-}\n===\n\n=== data {src=\"https://x/a.json\"}\n===\n";
     assert_eq!(
         messages(&read(&h, "doc.geml", bad)),
         vec![
@@ -70,7 +70,7 @@ fn a_data_route_is_the_blocks_value() {
             "bad-source-range: `src=data/log.jsonl#L3-5` names lines `data/log.jsonl` no longer has: it has 3",
             "unresolvable-data-source: `src=data/gone.json` could not be read",
             "data-format-no-engine: `format=toml` is reserved, and this processor ships no engine for it; the body is kept raw",
-            "unknown-data-format: `format=csv` is not a data format; the body is kept raw",
+            "unknown-data-format: `format=ini` is not a data format; the body is kept raw",
             "bad-source-range: `#L2-` is not `#L<start>[-<end>]` naming a non-empty range",
         ]
     );

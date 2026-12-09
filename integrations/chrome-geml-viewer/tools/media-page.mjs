@@ -117,11 +117,16 @@ const shell = [
 // 素材地址按页面地址解析成了绝对地址；页面所在目录下的改回相对路径，页面连同素材搬到哪
 // 都能放（网站上、别人的磁盘上），不会指回生成它的那台机器。
 const here = new URL(".", pageUrl).href;
+// 这张页是拼字符串拼出来的，文档里的字进到标记里之前要转义：标题直接进 <title>；
+// 而 linkedom 把 <textarea> 里的文本原样写出（浏览器会转义），预填值里的 `</textarea>`
+// 就成了页面自己的标记。
+const escHtml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+for (const t of out.root.querySelectorAll("textarea")) t.textContent = escHtml(t.textContent);
 const body = out.root.outerHTML.split(here).join("");
 const title = (cutDoc.children.find((b) => b.kind === "block" && b.type === "meta")?.data?.title) ?? cutArg;
 const html = [
   "<!doctype html>", "<meta charset=\"utf-8\">",
-  "<title>" + String(title) + " · 成片</title>",
+  "<title>" + escHtml(title) + " · 成片</title>",
   "<style>", shell, css, "</style>",
   body,
   "<script>(" + drivePlayer.toString() + ")(document.querySelector('.geml-player'))<" + "/script>",

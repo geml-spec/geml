@@ -98,7 +98,8 @@ Cloud,     8, 10, 12, 14
   escapes), and `delim` without a data `format` is ignored (warning). The data
   form splits and nothing more — it never strips outer `|` like the visual form.
 A `table` holds FACTS and derives nothing. Everything below belongs to a
-`view`, whose `src=` names a table, another view, or a `.csv`/`.tsv` file —
+`view`, whose `src=` names a table, another view, a record-array `data`
+block (`#data`), or a `.csv`/`.tsv` file —
 a `table` carrying these attributes is an `unknown-attribute` warning, and a
 `table` whose `src=` names a BLOCK is an error pointing at `view`.
 
@@ -164,8 +165,9 @@ body the engine rejects is a build ERROR naming the line.
   is a flat sequence of blocks, appending a complete `data` block at EOF is a
   valid continuation of any document (blind-append, like a jsonl file, with
   ids and verification on top).
-- `src=` loads the content from an external file (`.json`/`.jsonl`; explicit
-  `format=` wins over the extension) — exactly ONE of `src=` and a body.
+- `src=` loads the content from an external file (`.json`/`.jsonl`/`.yaml`/
+  `.yml`/`.csv`/`.tsv`; explicit `format=` wins over the extension) — exactly
+  ONE of `src=` and a body.
   `http(s)` sources load at render time. The log arrangement: keep the
   records in a plain `.jsonl` any tool can append to and tail — the GEML doc
   is its verified, chartable view. A chart may also name a local file
@@ -182,12 +184,20 @@ body the engine rejects is a build ERROR naming the line.
   is the string `"yes"`, not `true`. Anchors, aliases, tags, merge keys, flow
   collections and a second document are outside it and are parse errors,
   never guesses. `toml` stays a RESERVED name with no engine — body kept raw
-  plus a warning. csv/tsv belong to `table`, not `data`
-  (their delimiter/header dialect parameters only mean something against a
-  column model).
-- A chart's `data=#id` accepts a `data` block whose value is a RECORD ARRAY
-  (non-empty array of objects): keys project to columns; every column the
-  chart references must be present and scalar in every record.
+  plus a warning.
+- `format=csv` / `format=tsv`: delimited text read into RECORDS. The first
+  row is the header; every later row is a map from the header's cells to its
+  own, and every value is a STRING (`12` is `"12"`). One fixed reading: each
+  line splits on `,` (a tab for tsv) and on nothing else, cells trimmed —
+  no `delim=`, no `header=`; a file that needs either is a `table`. A header
+  that names a column twice, or a row of another width, is a build ERROR.
+  Unlike a `table`'s cells, nothing in a value is read as markup, which makes
+  this the home for an exported file.
+- A RECORD ARRAY (non-empty array of objects) is a relation: a `view`'s
+  `src=#id` and a chart's `data=#id` both accept a `data` block holding one.
+  Keys are the columns, in written order; a string that spells a number
+  counts as one, so csv values filter, sort, aggregate and chart. Every
+  column a chart references must be present and scalar in every record.
 - `schema=` names a block (`#id`) or GEML document holding a schema —
   reference-checked only today; value validation is a later GEP.
 - The parsed value lives in the model: `geml get '#cfg' --json` returns the

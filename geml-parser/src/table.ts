@@ -10,6 +10,7 @@ import { type DiagnosticCode } from "./diagnostics.js";
 import { type Value, coerce } from "./attrs.js";
 import { type Inline, type RefSink, parseInline } from "./inline.js";
 import { TABLE_CELLS } from "./bounds.js";
+import { noteKeys, sortedJson, writtenKeys } from "./ijson.js";
 
 export type Align = "left" | "right" | "center";
 
@@ -49,13 +50,15 @@ export interface TableResult {
 const SEP_CELL = /^:?-+:?$/;
 
 // What a body parser hands back: the grid, plus which body line each data row
-// came from (`lines` is parallel to `cells`).
-interface RawGrid {
+// came from (`lines` is parallel to `cells`) and, for a delimited body read
+// with a header, which line that header stood on.
+export interface RawGrid {
   columns: string[];
   align: (Align | undefined)[];
   header: boolean;
   cells: string[][];
   lines: number[];
+  headerLine?: number;
 }
 
 function alignOf(sep: string): Align | undefined {
@@ -127,15 +130,89 @@ function parseVisual(body: string[]): RawGrid {
   return { columns: letters(width), align: [], header: false, cells: rows, lines: kept };
 }
 
-function parseDelimited(body: string[], sep: string, header: boolean): RawGrid {
+// ── Delimited text (§6 (b)) ────────────────────────────────────────────────
+//
+// Everything this processor knows about `csv` and `tsv` is in the functions
+// below, and both homes of the format use them: a `table`'s data body, and a
+// `data` block's `csv`/`tsv` body (§3.2). One reader, so the same bytes give
+// both the same rows and cells; what differs is what a cell becomes — inline
+// content in a table (parseTable), a string in a record (delimitedRecords).
+
+/** A delimited format's own delimiter (§6): `,` for `csv`, a tab for `tsv`. */
+export const naturalDelimiter = (fmt: string): string => (fmt === "tsv" ? "\t" : ",");
+
+/** The delimited format a data FILE's suffix names (§6.1, §7.1): `tsv` for `.tsv`, `csv` for any other. */
+export const delimitedFormatOf = (path: string): "csv" | "tsv" => (/\.tsv$/i.test(path) ? "tsv" : "csv");
+
+/**
+ * The one reader of a delimited body: every non-blank line is a row, split on
+ * `sep` and on nothing else, each cell's text trimmed. With `header` the first
+ * row names the columns; without, they carry spreadsheet letters.
+ */
+export function readDelimited(body: string[], sep: string, header: boolean): RawGrid {
   const kept: number[] = [];
   const rows: string[][] = [];
   body.forEach((l, i) => { if (l.trim() !== "") { kept.push(i); rows.push(l.split(sep).map(trimWhiteSpace)); } });
   if (header && rows.length) {
-    return { columns: rows[0]!, align: [], header: true, cells: rows.slice(1), lines: kept.slice(1) };
+    return { columns: rows[0]!, align: [], header: true, cells: rows.slice(1), lines: kept.slice(1), headerLine: kept[0]! };
   }
   const width = rows.reduce((m, r) => Math.max(m, r.length), 0);
   return { columns: letters(width), align: [], header: false, cells: rows, lines: kept };
+}
+
+/** Why a delimited body is no value (§3.2), on which body line (0-based). */
+export interface DelimitedFault { line: number; message: string }
+
+/**
+ * §3.2: a `csv`/`tsv` body read into records — a table's data form under its
+ * defaults (the format's own delimiter, the first row the header), each row
+ * after the header a map from the header's cells to its own, every value a
+ * string. Nothing is padded and nothing guessed: a header that names a column
+ * twice is one fault, and so is each row of another width.
+ */
+export function delimitedRecords(body: string[], fmt: string): { records: { [k: string]: string }[] } | { faults: DelimitedFault[] } {
+  const grid = readDelimited(body, naturalDelimiter(fmt), true);
+  const header = grid.header ? grid.columns : [];
+  const faults: DelimitedFault[] = [];
+  const names = new Set<string>();
+  for (const name of header) {
+    if (names.has(name)) {
+      faults.push({ line: grid.headerLine!, message: `the header names the column ${JSON.stringify(name)} twice, and a record holds a key once` });
+      break;
+    }
+    names.add(name);
+  }
+  const records: { [k: string]: string }[] = [];
+  grid.cells.forEach((cells, ri) => {
+    if (cells.length !== header.length) {
+      faults.push({ line: grid.lines[ri]!, message: `row ${ri + 1} has ${cells.length} cell${cells.length === 1 ? "" : "s"} for a header of ${header.length}` });
+      return;
+    }
+    if (faults.length > 0) return;
+    const record: { [k: string]: string } = {};
+    // Own properties, set by definition: `record[k] = v` with the key
+    // `__proto__` would replace the object's prototype instead (see yaml.ts).
+    header.forEach((k, ci) => Object.defineProperty(record, k, { value: cells[ci]!, enumerable: true, writable: true, configurable: true }));
+    noteKeys(record, header);
+    records.push(record);
+  });
+  return faults.length > 0 ? { faults } : { records };
+}
+
+/**
+ * A `csv`/`tsv` value written back as delimited lines — its header, then one
+ * line per record — for a page that shows a `src=` file's loaded value. A
+ * value with no record has no lines (its header went with the file); null
+ * when the value is not what a delimited body reads to.
+ */
+export function delimitedLines(value: unknown, fmt: string): string[] | null {
+  if (!Array.isArray(value)) return null;
+  if (value.length === 0) return [];
+  const first: unknown = value[0];
+  if (first === null || typeof first !== "object" || Array.isArray(first)) return null;
+  const header = writtenKeys(first);
+  const sep = naturalDelimiter(fmt);
+  return [header.join(sep), ...(value as { [k: string]: unknown }[]).map((r) => header.map((k) => String(Object.hasOwn(r, k) ? r[k] : "")).join(sep))];
 }
 
 // The character a data body splits on: the format's natural delimiter unless
@@ -145,12 +222,16 @@ function parseDelimited(body: string[], sep: string, header: boolean): RawGrid {
 // delimiter is spelled `format=tsv`, never `delim="\t"`; a value that is not
 // exactly one character is an error and the natural delimiter is used, which
 // keeps the rest of the table readable.
-function resolveDelim(fmt: string, raw: Value | undefined, diagnostics: TableDiag[]): string {
-  const natural = fmt === "tsv" ? "\t" : ",";
+//
+// The ONE place the delimiter is decided: the reader calls it, and so does
+// whatever writes a cell or prints a row back (coord.ts), so a write lands
+// where a read finds it. `diagnostics` is the reader's; a writer leaves it out.
+export function tableDelimiter(fmt: string, raw: Value | undefined, diagnostics?: TableDiag[]): string {
+  const natural = naturalDelimiter(fmt);
   if (raw === undefined) return natural;
   const d = String(raw);
   if ([...d].length === 1) return d;
-  diagnostics.push({
+  diagnostics?.push({
     severity: "error",
     code: "bad-table-delimiter",
     message: `\`delim="${d}"\` must be exactly one character (for a tab use \`format=tsv\`); split on ${fmt === "tsv" ? "a tab" : "`,`"} instead`,
@@ -189,10 +270,12 @@ function lexExpr(s: string): Tok[] {
     if (c === "(") { out.push({ t: "lp", v: c }); i++; continue; }
     if (c === ")") { out.push({ t: "rp", v: c }); i++; continue; }
     if (c === ",") { out.push({ t: "comma", v: c }); i++; continue; }
-    if (/[0-9.]/.test(c)) {
-      let j = i; while (j < s.length && /[0-9.]/.test(s[j]!)) j++;
-      out.push({ t: "num", v: s.slice(i, j) }); i = j; continue;
-    }
+    // §6: a number in a formula is written as §4 writes one — digits with an
+    // optional fraction, or a fraction alone, and an optional exponent; its
+    // sign is the unary operator below. Without the exponent `1e308` was the
+    // number 1 and a column `e308`.
+    const num = /^(?:\d[\d.]*|\.\d[\d.]*)(?:[eE][+-]?\d+)?/.exec(s.slice(i, i + 400));
+    if (num) { out.push({ t: "num", v: num[0] }); i += num[0].length; continue; }
     // quoted column name: 'Unit Price' (single quotes — the GEML attribute
     // value is already double-quoted and has no escape syntax, §4).
     if (c === "'") {
@@ -318,8 +401,16 @@ function evalExpr(toks: Tok[], row: number, col: ColResolve, agg: (fn: string, n
     const tk = peek();
     if (!tk) throw new Error("unexpected end of formula");
     if (tk.t === "op" && tk.v === "-") { next(); return -parseFactor(); }
+    if (tk.t === "op" && tk.v === "+") { next(); return parseFactor(); }
     if (tk.t === "lp") { next(); const v = parseExpr(); if (peek()?.t !== "rp") throw new Error("missing )"); next(); return v; }
-    if (tk.t === "num") { next(); return parseFloat(tk.v); }
+    if (tk.t === "num") {
+      next();
+      // §6: a number as §4 writes one, and finite. `1.2.3` was read as 1.2, and
+      // `1e400` as an infinity every row then reported.
+      const n = cellNumber(tk.v);
+      if (n === undefined) throw new Error(`\`${tk.v}\` is not a number`);
+      return n;
+    }
     if (tk.t === "name") {
       next();
       if (peek()?.t === "lp" && AGGS.has(tk.v.toLowerCase())) {
@@ -361,6 +452,93 @@ function tooLarge(columns: number, rows: number): TableDiag | null {
     : null;
 }
 
+/** The number a cell's text spells (§6), if it spells one. */
+export function cellNumber(text: string): number | undefined {
+  const v = coerce(text);
+  return typeof v === "number" ? v : undefined;
+}
+
+// §6.1: one value of a record, as the cell it is in the relation. Data, not
+// prose: the text is plain and never inline-parsed, so a `*` in a value is a
+// `*`. A string that spells a number is a number, as the same text is in a
+// table cell — which is what lets a `csv` body's strings filter, order,
+// aggregate and chart.
+// ── Empty cells are one cell ───────────────────────────────────────────────
+//
+// A row is padded to the column count, and a record that lacks a key has an
+// empty cell there: a thousand records of one distinct key each are a million
+// cells, all but a thousand of them empty. Built one object apiece they were
+// ~150 MB for 11 KB of text, once per block; shared, they cost a pointer. The
+// shared cell is frozen, so nothing writes to it by mistake: the one pass
+// that writes a cell (`compute=`) takes a cell of its own first (`ownCell`).
+const EMPTY_CELLS = new Map<Align | undefined, TableCell>();
+export function emptyCell(align?: Align): TableCell {
+  let cell = EMPTY_CELLS.get(align);
+  if (cell === undefined) {
+    const inlines = Object.freeze([]) as unknown as Inline[];
+    cell = Object.freeze(align === undefined ? { text: "", inlines } : { text: "", inlines, align });
+    EMPTY_CELLS.set(align, cell);
+  }
+  return cell;
+}
+/** A copy of `cell` that may be handed to another relation: a shared empty cell is its own copy. */
+export const copyCell = (cell: TableCell): TableCell => (Object.isFrozen(cell) ? cell : { ...cell, inlines: [...cell.inlines] });
+/** The cell at `row[ci]`, writable: a shared empty cell is replaced by one of the row's own. */
+function ownCell(row: TableCell[], ci: number): TableCell {
+  let cell = ensureCell(row, ci);
+  if (Object.isFrozen(cell)) {
+    cell = cell.align === undefined ? { text: "", inlines: [] } : { text: "", inlines: [], align: cell.align };
+    row[ci] = cell;
+  }
+  return cell;
+}
+
+function recordCell(v: unknown): TableCell {
+  const text = v === undefined || v === null ? ""
+    : typeof v === "string" ? v
+    : typeof v === "object" ? sortedJson(v)
+    : String(v);
+  if (text === "") return emptyCell();
+  const cell: TableCell = { text, inlines: [{ type: "text", value: text }] };
+  // A number in a value tree is finite: every engine refuses one that is not (§3.2).
+  if (typeof v === "number") cell.value = v;
+  else if (typeof v === "string") {
+    const n = cellNumber(trimWhiteSpace(v));
+    if (n !== undefined) cell.value = n;
+  }
+  return cell;
+}
+
+export type RecordRelation =
+  | { model: TableModel; diag?: TableDiag }
+  | { fault: string };
+
+/**
+ * §6.1: a record array — a non-empty sequence of maps — read as a relation.
+ * Its columns are the records' keys, each where the body first writes it; a
+ * record is one row, and a key it lacks is an empty cell. `fault` says why a
+ * value is no record array. A relation past `table-cells` keeps its columns
+ * and no rows, with the `table-too-large` diagnostic a table would carry: N
+ * records of one distinct key each are N × N cells of a few kilobytes' input.
+ */
+export function recordRelation(value: unknown): RecordRelation {
+  if (!Array.isArray(value) || value.length === 0) return { fault: "its value is not a non-empty record array" };
+  const columns: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < value.length; i++) {
+    const r: unknown = value[i];
+    if (r === null || typeof r !== "object" || Array.isArray(r)) return { fault: `record ${i + 1} is not an object` };
+    for (const k of writtenKeys(r)) if (!seen.has(k)) { seen.add(k); columns.push(k); }
+  }
+  const align = columns.map(() => undefined);
+  const huge = tooLarge(columns.length, value.length);
+  if (huge !== null) return { model: { header: true, columns, align, rows: [] }, diag: huge };
+  // `Object.hasOwn`, never a bare lookup: a record that lacks `constructor`
+  // would otherwise answer with the one every object inherits.
+  const rows = (value as { [k: string]: unknown }[]).map((r) => columns.map((c) => recordCell(Object.hasOwn(r, c) ? r[c] : undefined)));
+  return { model: { header: true, columns, align, rows } };
+}
+
 export function parseTable(
   body: string[],
   attrs: Record<string, Value>,
@@ -394,7 +572,7 @@ export function parseTable(
     const headerAttr = attrs["header"];
     // §6: a boolean; `false`/`0` reads none, anything else is the default.
     const header = !(headerAttr === false || headerAttr === 0 || headerAttr === "0" || headerAttr === "false");
-    raw = parseDelimited(body, resolveDelim(fmt, attrs["delim"], diagnostics), header);
+    raw = readDelimited(body, tableDelimiter(fmt, attrs["delim"], diagnostics), header);
   } else {
     if (fmt !== undefined) diagnostics.push({ severity: "warning", code: "unknown-table-format", message: `unknown table format \`${fmt}\`; parsed as visual grid` });
     // `delim` refines the data form; it does not select it. Silently dropping it
@@ -429,11 +607,12 @@ export function parseTable(
     const row: TableCell[] = [];
     for (let c = 0; c < columns.length; c++) {
       const text = r[c] ?? "";
-      const cell: TableCell = { text, inlines: parseInline(text, line, sink) };
       const align = raw.align[c];
+      if (text === "") { row.push(emptyCell(align)); continue; }
+      const cell: TableCell = { text, inlines: parseInline(text, line, sink) };
       if (align) cell.align = align;
-      const v = coerce(text);
-      if (typeof v === "number") cell.value = v;
+      const v = cellNumber(text);
+      if (v !== undefined) cell.value = v;
       row.push(cell);
     }
     model.rows.push(row);
@@ -569,7 +748,7 @@ export function applyDerivations(
     for (let r = 0; r < model.rows.length && !failed; r++) {
       try {
         const v = evalExpr(toks, r, colResolve, aggResolve);
-        const cell = ensureCell(model.rows[r]!, ci);
+        const cell = ownCell(model.rows[r]!, ci);
         const text = fmt ? applyFormat(fmt, v) : defaultNum(v);
         cell.text = text; cell.computed = true;
         cell.inlines = [{ type: "text", value: text }];
@@ -581,7 +760,7 @@ export function applyDerivations(
       }
     }
     // A formula in error still adds its column, every cell of it empty (§6.1).
-    if (failed) for (const row of model.rows) { ensureCell(row, ci); row[ci] = { text: "", inlines: [] }; }
+    if (failed) for (const row of model.rows) { ensureCell(row, ci); row[ci] = emptyCell(); }
   }
 
   // `summary="Cell = value; …"` — one foot row. Each value is a string/number
@@ -685,8 +864,16 @@ function lexFilter(source: string): FilterToken[] {
     }
     const cmp = /^(?:!=|<=|>=|=|<|>)/.exec(source.slice(i));
     if (cmp) { out.push({ t: "cmp", v: cmp[0] }); i += cmp[0].length; continue; }
-    const num = /^(?:\d+(?:\.\d*)?|\.\d+)/.exec(source.slice(i));
-    if (num) { out.push({ t: "num", v: num[0] }); i += num[0].length; continue; }
+    // §6.1: the number a column is compared against is written as §4 writes
+    // one, sign and exponent included: `n > -1` was refused. A sign belongs to
+    // a number only where a value stands — right after the comparison.
+    const signed = out[out.length - 1]?.t === "cmp" ? "[+-]?" : "";
+    const num = new RegExp(`^${signed}(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?`).exec(source.slice(i, i + 400));
+    if (num) {
+      // …and it is finite: against `1e400` every comparison had an answer, and none of them meant anything.
+      if (!Number.isFinite(Number(num[0]))) throw new Error(`\`${num[0]}\` is not a number`);
+      out.push({ t: "num", v: num[0] }); i += num[0].length; continue;
+    }
     let end = i;
     while (end < source.length && !/[\s()=!<>]/.test(source[end]!)) end++;
     if (end === i) throw new Error(`unexpected token \`${c}\``);
@@ -958,7 +1145,7 @@ function selectView(model: TableModel, source: string, diagnostics: TableDiag[])
   }
   model.columns = indexes.map((i) => model.columns[i]!);
   model.align = indexes.map((i) => model.align[i]);
-  model.rows = model.rows.map((row) => indexes.map((i) => row[i] ?? { text: "", inlines: [] }));
+  model.rows = model.rows.map((row) => indexes.map((i) => row[i] ?? emptyCell()));
 }
 
 /** Apply GEP-0012's fixed evaluation order to a view's copied source relation. */
@@ -1063,6 +1250,6 @@ export function deriveView(
 }
 
 function ensureCell(row: TableCell[], ci: number): TableCell {
-  while (row.length <= ci) row.push({ text: "", inlines: [] });
+  while (row.length <= ci) row.push(emptyCell());
   return row[ci]!;
 }

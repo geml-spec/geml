@@ -14,15 +14,26 @@ pub enum Tok {
 }
 
 pub fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
+    Ok(tokens(s)?.0)
+}
+
+/// The tokens of `s`, and for each whether it stands directly after the one
+/// before it, with no white space between them.
+fn tokens(s: &str) -> Result<(Vec<Tok>, Vec<bool>), String> {
     let chars: Vec<char> = s.chars().collect();
     let mut out = Vec::new();
+    let mut joined = Vec::new();
+    let mut gap = true;
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         if c.is_whitespace() {
             i += 1;
+            gap = true;
             continue;
         }
+        joined.push(!gap);
+        gap = false;
         match c {
             '\'' => {
                 let mut v = String::new();
@@ -112,7 +123,7 @@ pub fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
             }
         }
     }
-    Ok(out)
+    Ok((out, joined))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -222,20 +233,23 @@ impl Expr {
     }
 }
 
-/// How deep a formula or a condition nests — a parenthesis, a unary `-`, a
+/// How deep a formula or a condition nests — a parenthesis, a unary sign, a
 /// `not` — before it is refused (§9.2): each level is a frame in the parser
 /// and in everything that reads the tree after it.
 pub const MAX_EXPR_DEPTH: usize = 256;
 
 struct Cursor {
     toks: Vec<Tok>,
+    /// Whether each token stands directly after the one before it.
+    joined: Vec<bool>,
     i: usize,
     depth: usize,
 }
 
 impl Cursor {
     fn new(s: &str) -> Result<Cursor, String> {
-        Ok(Cursor { toks: tokenize(s)?, i: 0, depth: 0 })
+        let (toks, joined) = tokens(s)?;
+        Ok(Cursor { toks, joined, i: 0, depth: 0 })
     }
 
     fn peek(&self) -> Option<&Tok> {
@@ -293,12 +307,20 @@ fn term(c: &mut Cursor) -> Result<Expr, String> {
     chain(c, ["*", "/"], unary)
 }
 
+/// A sign is the unary operator (§6): `-` negates its operand, and `+` is
+/// its operand — a level of nesting like `-`, and no node of its own.
 fn unary(c: &mut Cursor) -> Result<Expr, String> {
-    if c.peek() == Some(&Tok::Op("-")) {
-        c.take();
-        return Ok(Expr::Neg(Box::new(c.inner(unary)?)));
+    match c.peek() {
+        Some(Tok::Op("-")) => {
+            c.take();
+            Ok(Expr::Neg(Box::new(c.inner(unary)?)))
+        }
+        Some(Tok::Op("+")) => {
+            c.take();
+            c.inner(unary)
+        }
+        _ => primary(c),
     }
-    primary(c)
 }
 
 fn col_name(t: Option<Tok>) -> Result<String, String> {
@@ -448,10 +470,15 @@ fn not(c: &mut Cursor) -> Result<Cond, String> {
     };
     let lit = match c.take() {
         Some(Tok::Num(n)) => Lit::Num(n),
-        Some(Tok::Op("-")) => match c.take() {
-            Some(Tok::Num(n)) => Lit::Num(-n),
-            _ => return Err("expected a number after `-`".into()),
-        },
+        // §6.1: the number is written as §4 writes one, with either sign —
+        // and the sign stands directly before its digits: `- 1` is no number.
+        Some(Tok::Op(sign @ ("+" | "-"))) => {
+            let touching = c.joined.get(c.i) == Some(&true);
+            match c.take() {
+                Some(Tok::Num(n)) if touching => Lit::Num(if sign == "-" { -n } else { n }),
+                _ => return Err(format!("expected a number after `{sign}`")),
+            }
+        }
         Some(Tok::Str(s)) => Lit::Str(s),
         _ => return Err(format!("expected a value after `{col} {op}`")),
     };
@@ -591,7 +618,13 @@ mod tests {
         let v = parse_arith("1 + 2 * 3 - 4 / 2").unwrap().compute(&mut |_| Ok(0.0), &mut |_, _| Ok(0.0)).unwrap();
         assert_eq!(v, 5.0);
         assert!(!parse_arith("-(1)").unwrap().has_agg());
-        for bad in ["(1", "foo(x)", "sum(x, y)", "sum(1)", "1 +", "1 2", ""] {
+        // A unary `+` is its operand, wherever a unary `-` may stand.
+        assert_eq!(parse_arith("+A - -1").unwrap(), parse_arith("A - -1").unwrap());
+        assert_eq!(parse_arith("2 * + - +3").unwrap(), parse_arith("2 * -3").unwrap());
+        assert_eq!(parse_arith("+sum(A) + +(1)").unwrap(), parse_arith("sum(A) + (1)").unwrap());
+        assert!(parse_arith(&format!("{}1", "+".repeat(MAX_EXPR_DEPTH))).is_ok());
+        assert_eq!(parse_arith(&format!("{}1", "+".repeat(MAX_EXPR_DEPTH + 1))).unwrap_err(), "it nests deeper than 256 levels");
+        for bad in ["(1", "foo(x)", "sum(x, y)", "sum(1)", "1 +", "1 2", "", "+", "1 + +"] {
             assert!(parse_arith(bad).is_err(), "{bad}");
         }
         let cells = vec![("1".to_string(), Some(1.0)), ("x".into(), None), ("".into(), None), ("4".into(), Some(4.0))];
@@ -618,7 +651,16 @@ mod tests {
         assert_eq!(cols.len(), 4);
         assert!(c.holds(&|col: &str| if col == "N" { ("5".into(), Some(5.0)) } else { ("a".into(), None) }));
         assert!(!parse_where("N > 1").unwrap().holds(&|_| ("x".into(), None)));
-        for bad in ["N >", "N", "> 1", "N > - x", "(N > 1", "N > 1 junk", "N + 1"] {
+        // The number compared against takes either sign.
+        assert_eq!(parse_where("N < +3").unwrap(), Cond::Cmp("N".into(), "<", Lit::Num(3.0)));
+        // The sign is the number's own: apart from it, there is no number.
+        assert!(parse_where("N < + 3").is_err());
+        assert!(parse_where("N > - 1").is_err());
+        assert!(parse_where("N > -\t1").is_err());
+        assert_eq!(parse_where("N>-1").unwrap(), Cond::Cmp("N".into(), ">", Lit::Num(-1.0)));
+        assert_eq!(parse_where("N>=-2.5e1").unwrap(), Cond::Cmp("N".into(), ">=", Lit::Num(-25.0)));
+        assert_eq!(parse_where("N > + x").unwrap_err(), "expected a number after `+`");
+        for bad in ["N >", "N", "> 1", "N > - x", "N > +", "N > +-1", "+N > 1", "(N > 1", "N > 1 junk", "N + 1"] {
             assert!(parse_where(bad).is_err(), "{bad}");
         }
     }

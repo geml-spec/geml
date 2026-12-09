@@ -90,6 +90,112 @@
         "statechart-final:error",
         "statechart-guard:error"
       ]
+    },
+    {
+      "name": "a body nested past GEML's data depth (§3.2) is no body: the block says so and nothing in it is checked",
+      "geml": "=== meta\nprofile = \"geml-statechart/v1\"\n===\n\n=== diagram {#m format=geml-statechart}\n{ \"initial\": \"a\", \"states\": { \"a\": {}, \"b\": { \"final\": true } }, \"transitions\": [ { \"from\": \"a\", \"to\": \"b\", \"guard\": {\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{\"items\":{}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}} } ] }\n===\n",
+      "addresses": {
+        "declared": [
+          "#meta",
+          "#m"
+        ],
+        "undeclared": [
+          "#meta",
+          "#m"
+        ]
+      },
+      "diagnostics": {
+        "declared": [],
+        "undeclared": [
+          "unknown-diagram-format:warning"
+        ]
+      },
+      "checks": [
+        "statechart-body:error"
+      ]
+    },
+    {
+      "name": "a guard a reference names is checked once: two transitions that share a faulty one report it once (§2.5)",
+      "geml": "=== meta\nprofile = \"geml-statechart/v1\"\n===\n\n=== data {#ready format=json}\n{ \"properties\": { \"missing\": { \"const\": true } } }\n===\n\n=== diagram {#m format=geml-statechart}\n{ \"initial\": \"a\", \"states\": { \"a\": {}, \"b\": { \"final\": true } }, \"vars\": { \"ok\": { \"default\": false } }, \"transitions\": [ { \"from\": \"a\", \"to\": \"b\", \"guard\": \"#ready\" }, { \"from\": \"a\", \"to\": \"b\", \"guard\": \"#ready\" }, { \"from\": \"a\", \"to\": \"b\", \"guard\": \"#gone\" }, { \"from\": \"a\", \"to\": \"b\", \"guard\": \"#gone\" } ] }\n===\n",
+      "addresses": {
+        "declared": [
+          "#meta",
+          "#ready",
+          "#m"
+        ],
+        "undeclared": [
+          "#meta",
+          "#ready",
+          "#m"
+        ]
+      },
+      "diagnostics": {
+        "declared": [],
+        "undeclared": [
+          "unknown-diagram-format:warning"
+        ]
+      },
+      "checks": [
+        "statechart-guard:error",
+        "statechart-guard:error"
+      ]
+    },
+    {
+      "name": "what a reference is (§2.3): `doc.geml#id` holds no white space and its first `#` follows a path ending in `.geml` — a string with words after it is a sentence, and is not resolved",
+      "geml": "=== meta\nprofile = \"geml-statechart/v1\"\n===\n\n=== diagram {#sentence format=geml-statechart}\n{ \"initial\": \"a\", \"states\": { \"a\": {}, \"b\": { \"final\": true } }, \"transitions\": [ { \"from\": \"a\", \"to\": \"b\", \"guard\": \"x.geml#h and more\" } ] }\n===\n\n=== diagram {#ref format=geml-statechart}\n{ \"initial\": \"a\", \"states\": { \"a\": {}, \"b\": { \"final\": true } }, \"transitions\": [ { \"from\": \"a\", \"to\": \"b\", \"guard\": \".geml#x\" } ] }\n===\n\n=== diagram {#hash format=geml-statechart}\n{ \"initial\": \"a\", \"states\": { \"a\": {}, \"b\": { \"final\": true } }, \"transitions\": [ { \"from\": \"a\", \"to\": \"b\", \"guard\": \"#no such block\" } ] }\n===\n",
+      "addresses": {
+        "declared": [
+          "#meta",
+          "#sentence",
+          "#ref",
+          "#hash"
+        ],
+        "undeclared": [
+          "#meta",
+          "#sentence",
+          "#ref",
+          "#hash"
+        ]
+      },
+      "diagnostics": {
+        "declared": [],
+        "undeclared": [
+          "unknown-diagram-format:warning",
+          "unknown-diagram-format:warning",
+          "unknown-diagram-format:warning"
+        ]
+      },
+      "checks": [
+        "statechart-guard:error",
+        "statechart-guard:error"
+      ]
+    },
+    {
+      "name": "the body is read as a `data` block's JSON is (§2.2): a member name written twice, or a number past binary64, makes it no body",
+      "geml": "=== meta\nprofile = \"geml-statechart/v1\"\n===\n\n=== diagram {#twice format=geml-statechart}\n{ \"initial\": \"a\", \"initial\": \"a\", \"states\": { \"a\": { \"final\": true } }, \"transitions\": [] }\n===\n\n=== diagram {#big format=geml-statechart}\n{ \"initial\": \"a\", \"states\": { \"a\": { \"final\": true, \"weight\": 1e400 } }, \"transitions\": [] }\n===\n",
+      "addresses": {
+        "declared": [
+          "#meta",
+          "#twice",
+          "#big"
+        ],
+        "undeclared": [
+          "#meta",
+          "#twice",
+          "#big"
+        ]
+      },
+      "diagnostics": {
+        "declared": [],
+        "undeclared": [
+          "unknown-diagram-format:warning",
+          "unknown-diagram-format:warning"
+        ]
+      },
+      "checks": [
+        "statechart-body:error",
+        "statechart-body:error"
+      ]
     }
   ]
 }

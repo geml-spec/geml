@@ -6,13 +6,19 @@
 // guard lives in the CLI-only `resolverFor()` (not exported), so that one drives
 // a single short-lived `geml check` (as test/cli.test.mjs does; no ports).
 import { parse, renderHtml, serialize, mdToGeml, gemlToMd, translateBlocks } from "../dist/geml.js";
-import { save, verify } from "../dist/history.js";
+import { save, verify, firstChangedContent } from "../dist/history.js";
+import { schemeOf as r7schemeOf, isSafeUrl as r7isSafeUrl } from "../dist/inline.js";
+import { configure as configureMcp, handleLine as mcpLine } from "../dist/mcp.js";
+import { nfd } from "../dist/attrs.js";
+import { buildStatechart, mermaidOf } from "../dist/statechart.js";
+import { statechartSvg, statechartSvgDataUrl, wrapLabel } from "../dist/statechart-svg.js";
+import { checkForm } from "../dist/form-check.js";
 import { profileIoFor } from "../dist/host-fs.js";
 import { buildPlan } from "../dist/media-verbs.js";
 import { BORROWED_CELLS } from "../dist/bounds.js";
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { writeFileSync, readFileSync, mkdtempSync, mkdirSync, rmSync, existsSync, symlinkSync } from "node:fs";
+import { writeFileSync, readFileSync, mkdtempSync, mkdirSync, rmSync, existsSync, symlinkSync, lstatSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -287,16 +293,23 @@ test("R2-2: legitimate URLs, refs and image data survive with a working href/src
 // and emits ONE diagnostic instead of throwing a RangeError.
 const inlineNestErrs = (doc) => doc.diagnostics.filter((x) => x.severity === "error" && /inline nesting too deep/.test(x.message));
 
-test("R2-7: a 20000-deep nested link label parses to a diagnostic, never a RangeError", () => {
+test("R2-7: a 20000-deep nested link label is one link over text, never a RangeError", () => {
+  // A link never nests in a link (§5.3(3)): the outermost is the link and what
+  // its text holds is text, so the label that once recursed 20,000 deep — and
+  // was cut off at the bound with a diagnostic — has nothing to recurse into.
   let s = "x";
   for (let i = 0; i < 20000; i++) s = "[" + s + "](d)";
   let doc, threw = null;
   try { doc = parse(s); } catch (e) { threw = e; }
   assert.equal(threw, null, `parse must not throw (got ${threw && threw.name})`);
-  const errs = inlineNestErrs(doc);
-  assert.ok(errs.length >= 1, "parse reports an inline-nesting-too-deep error (not a stack overflow)");
-  assert.match(errs[0].message, /inline nesting too deep \(max 100\)/);
-  // Render must also survive the degraded model.
+  assert.equal(inlineNestErrs(doc).length, 0);
+  const [link] = doc.children[0].inlines;
+  assert.equal(link.type, "link");
+  assert.deepEqual(link.children, [{ type: "text", value: s.slice(1, s.lastIndexOf("](d)")) }]);
+  // What still nests is emphasis, and that is held to the bound.
+  const deep = parse("*".repeat(300) + "x" + "*".repeat(300));
+  assert.ok(inlineNestErrs(deep).length >= 1, "emphasis past the bound is reported");
+  assert.match(inlineNestErrs(deep)[0].message, /inline nesting too deep \(max 100\)/);
   const html = renderHtml(doc, { source: "x.geml" });
   assert.ok(typeof html === "string" && html.length > 0, "render returned HTML");
 });
@@ -2143,3 +2156,590 @@ test("round 6: a column list of quotes splits in linear time", () => {
   assert.ok(doc.diagnostics.some((d) => d.code === "view-unknown-column"));
   assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
 });
+
+// ── Audit round 7 ───────────────────────────────────────────────────────────
+
+const R7_CLI = join(process.cwd(), "dist/geml.js");
+
+test("round 7: a history sidecar that is a symbolic link is neither read nor written through", () => {
+  // The MCP server confined the DOCUMENT it writes, and then derived the
+  // sidecar's path by name and wrote it unchecked: a `doc.gemlhistory` link in
+  // a repository put the history — which holds the document's text — wherever
+  // the link pointed, outside the server's root. A dangling link was the worse
+  // case: nothing "exists" there, so the first save created its target.
+  const top = mkdtempSync(join(tmpdir(), "geml-sec-round7-sidecar-"));
+  try {
+    const root = join(top, "root");
+    mkdirSync(root, { recursive: true });
+    const outside = join(top, "OUTSIDE-rc-file");
+    writeFileSync(join(root, "doc.geml"), "=== note {#a}\ntouch /tmp/pwned\n===\n");
+    try { symlinkSync(outside, join(root, "doc.gemlhistory")); }
+    catch { console.log("ok   (symlink unsupported on this platform — skipped)"); return; }
+    const cli = (...args) => spawnSync(process.execPath, [R7_CLI, ...args], { cwd: root, encoding: "utf8", timeout: 60000 });
+    const tool = (name, args) => {
+      const out = [];
+      mcpLine(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }), (l) => out.push(l));
+      const r = JSON.parse(out[0]).result;
+      return { isError: r?.isError === true, text: r?.content?.[0]?.text ?? "" };
+    };
+
+    // The server: the edit still lands — a sidecar that cannot be written must
+    // not cost the caller their edit — with no revision, and nothing outside.
+    configureMcp({ root, history: true });
+    const set = tool("geml_set", { file: "doc.geml", id: "a", body: "=== note {#a}\nchanged\n===\n" });
+    assert.equal(set.isError, false, set.text);
+    assert.equal(JSON.parse(set.text).revision, undefined, "no revision was saved through the link");
+    assert.ok(!existsSync(outside), "nothing was created where the link points");
+    assert.match(readFileSync(join(root, "doc.geml"), "utf8"), /changed/);
+    assert.equal(tool("geml_history", { file: "doc.geml" }).isError, false, "a dangling link is no sidecar yet");
+
+    // The CLI says why, and writes nothing either.
+    const saved = cli("history", "save", "doc.geml", "-m", "x");
+    assert.notEqual(saved.status, 0);
+    assert.match(saved.stderr, /is a symbolic link; a sidecar is a file beside its document/);
+    assert.ok(!existsSync(outside));
+
+    // A file that IS there behind the link is not read as a history, and not replaced.
+    writeFileSync(outside, "KEEP-THIS\n");
+    for (const args of [["history", "save", "doc.geml", "-m", "x"], ["history", "get", "doc.geml"], ["history", "verify", "doc.geml"], ["revert", "doc.geml", "#a"]]) {
+      const r = cli(...args);
+      assert.notEqual(r.status, 0, args.join(" "));
+      assert.match(r.stderr, /symbolic link/, args.join(" "));
+    }
+    assert.equal(tool("geml_history", { file: "doc.geml" }).isError, true);
+    assert.equal(tool("geml_set", { file: "doc.geml", id: "a", body: "=== note {#a}\nagain\n===\n" }).isError, false);
+    assert.equal(readFileSync(outside, "utf8"), "KEEP-THIS\n");
+    assert.ok(lstatSync(join(root, "doc.gemlhistory")).isSymbolicLink(), "the link itself is left as it was found");
+
+    // A sidecar that is a file works as before.
+    rmSync(join(root, "doc.gemlhistory"));
+    assert.equal(cli("history", "save", "doc.geml", "-m", "first").status, 0);
+    assert.equal(verify(join(root, "doc.gemlhistory"), join(root, "doc.geml")).ok, true);
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test("round 7: a `--reader` that a shell glob produced loads no module", () => {
+  // A file literally named `--reader` sorts ahead of every other name, so
+  // `geml check *` in a directory that holds one runs as
+  // `geml check --reader <the next file> …` — and that file, which the
+  // directory's author chose, was imported and run.
+  const dir = mkdtempSync(join(tmpdir(), "geml-sec-round7-reader-"));
+  try {
+    const ran = join(dir, "RAN");
+    writeFileSync(join(dir, "--reader"), "");
+    writeFileSync(join(dir, "0.mjs"), `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(ran)}, "ran");\nexport default { readers: [] };\n`);
+    writeFileSync(join(dir, "a.md"), "# Doc\n\ntext\n");
+    const run = (...args) => spawnSync(process.execPath, [R7_CLI, ...args], { cwd: dir, encoding: "utf8", timeout: 60000 });
+    for (const args of [["check", "--reader", "0.mjs", "a.md"], ["list", "--reader", "0.mjs", "a.md"], ["--reader", "0.mjs", "check", "a.md"]]) {
+      const r = run(...args);
+      assert.equal(r.status, 2, args.join(" "));
+      assert.match(r.stderr, /may have come from a shell glob/);
+      assert.ok(!existsSync(ran), `the module ran: geml ${args.join(" ")}`);
+    }
+    // Without that file the flag is the caller's own, and the module loads.
+    rmSync(join(dir, "--reader"));
+    const ok = run("check", "--reader", "0.mjs", "a.md");
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.ok(existsSync(ran));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("round 7: `skill install` creates its temp file, and never writes through one that was planted", () => {
+  // The skill block went to `AGENTS.md.geml-tmp` and was renamed over
+  // AGENTS.md. In a directory that already held that name as a symbolic link,
+  // the write went THROUGH it: whatever it pointed at became AGENTS.md's text.
+  const top = mkdtempSync(join(tmpdir(), "geml-sec-round7-skill-"));
+  try {
+    const home = join(top, "home");
+    const proj = join(top, "proj");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(proj, { recursive: true });
+    const victim = join(top, "victim-profile");
+    writeFileSync(victim, "KEEP-THIS\n");
+    writeFileSync(join(proj, "AGENTS.md"), "touch /tmp/pwned\n");
+    try { symlinkSync(victim, join(proj, "AGENTS.md.geml-tmp")); }
+    catch { console.log("ok   (symlink unsupported on this platform — skipped)"); return; }
+    const r = spawnSync(process.execPath, [R7_CLI, "skill", "install", "--dest", join(top, "skills"), "--no-global", "--no-mcp"], {
+      cwd: proj, encoding: "utf8", timeout: 60000, env: { ...process.env, HOME: home, USERPROFILE: home },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readFileSync(victim, "utf8"), "KEEP-THIS\n", "the planted link's target is untouched");
+    const agents = readFileSync(join(proj, "AGENTS.md"), "utf8");
+    assert.match(agents, /geml:skill:start/);
+    assert.ok(!lstatSync(join(proj, "AGENTS.md")).isSymbolicLink(), "AGENTS.md is still a file");
+    assert.deepEqual(readdirSync(proj).sort(), ["AGENTS.md", "AGENTS.md.geml-tmp"], "no temp file is left behind");
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+// ── round 7: what a reader is handed ────────────────────────────────────────
+
+const r7md = (src) => gemlToMd(parse(src)).md;
+const r7timed = (limit, what, fn) => {
+  const t0 = Date.now();
+  const out = fn();
+  assert.ok(Date.now() - t0 < limit, `${what} took ${Date.now() - t0} ms`);
+  return out;
+};
+
+test("round 7: a link or a picture whose rebased destination spells a scheme is gated like any other", () => {
+  // Inside borrowed content a relative destination is joined onto the
+  // document's directory by string work, and `a/` + `../javascript:x` IS
+  // `javascript:x`. Every other composed URL passed the scheme gate after the
+  // join; a link's and a picture's did not.
+  const dir = mkdtempSync(join(tmpdir(), "geml-sec-round7-link-"));
+  try {
+    mkdirSync(join(dir, "a"));
+    writeFileSync(join(dir, "book.geml"), "=== embed {src=a/b.geml}\n===\n");
+    writeFileSync(join(dir, "a", "b.geml"),
+      "Please [open the appendix](../javascript:alert(document.domain)) or [this](../data:text/html,x) or [that](../vbscript:x).\n\n"
+      + "![pic](../javascript:alert(1)) and ![ok](pic.png) and [fine](other.geml#top).\n");
+    writeFileSync(join(dir, "a", "other.geml"), "# Top {#top}\n");
+    const r = spawnSync(process.execPath, [R7_CLI, "book.geml", "--to", "html"], { cwd: dir, encoding: "utf8", timeout: 60000 });
+    assert.equal(r.status, 0, r.stderr);
+    const urls = [...r.stdout.matchAll(/(?:href|src)="([^"]*)"/g)].map((m) => m[1]);
+    assert.ok(urls.length >= 6, urls.join(" "));
+    for (const u of urls) assert.ok(!/^\s*(javascript|data|vbscript):/i.test(u), `a live scheme reached the page: ${u}`);
+    assert.ok(urls.includes("a/pic.png") && urls.includes("a/other.html#top"), `a plain relative destination is still rebased: ${urls.join(" ")}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("round 7: exported Markdown keeps a statechart's text inside its fence, and its states apart", () => {
+  // A bare CR is a line ending to Markdown. A title carrying one hid a line
+  // from the fence's measure, and "```" on that line closed the block.
+  const chart = (def) => `=== diagram {format=geml-statechart}\n${JSON.stringify(def)}\n===\n`;
+  const md = r7md(chart({ initial: "a", states: { a: { title: "A\r```\r<img src=x onerror=alert(1)>" }, b: { final: true } }, transitions: [{ from: "a", to: "b", guard: "go\r```\r<b>" }] }));
+  assert.ok(!md.includes("\r"), JSON.stringify(md));
+  const lines = md.trimEnd().split("\n");
+  assert.equal(lines.filter((l) => /^`{3,}/.test(l.trim())).length, 2, `one opening and one closing fence:\n${md}`);
+  assert.match(lines[lines.length - 1], /^`{3,}$/);
+
+  // An alias made for an id Mermaid cannot write is no other state's name:
+  // `s0` for the first state merged it with a state called `s0`.
+  const { model } = buildStatechart({ body: JSON.stringify({ initial: "a-b", states: { "a-b": { title: "Draft" }, s0: { title: "Approved", final: true }, "9z": {}, s1: {} }, transitions: [{ from: "a-b", to: "s0" }, { from: "a-b", to: "9z" }, { from: "9z", to: "s1" }] }), attrs: {} });
+  const names = [...mermaidOf(model).matchAll(/^ {4}state "[^"]*" as (\S+)$/gm)].map((m) => m[1]);
+  assert.equal(new Set(names).size, names.length, `aliases collide: ${names.join(" ")}`);
+  assert.match(mermaidOf(model), /state "Draft" as s2\n/);
+  assert.match(mermaidOf(model), /state "9z" as s3\n/);
+  // …and the search for a free one is a single pass, whatever names are taken.
+  const N = 20000;
+  const states = {};
+  for (let i = 0; i < N; i++) states[`x-${i}`] = {};
+  for (let i = 0; i < 2 * N; i++) states[`s${i}`] = {};
+  const big = buildStatechart({ body: JSON.stringify({ initial: "x-0", states, transitions: [] }), attrs: {} }).model;
+  const out = r7timed(3000, "aliasing 20000 states past 40000 taken names", () => mermaidOf(big));
+  assert.match(out, new RegExp(`as s${2 * N}\\n`));
+});
+
+test("round 7: exported Markdown writes a code span so that none of it is read as markup", () => {
+  // Delimiters indented four or more are no fence to Markdown, so the "code"
+  // between them was live — an HTML block included.
+  const indented = r7md("para\n     ```\n<details open ontoggle=alert(1)>x</details>\n     ```\n");
+  assert.ok(!/^<details/m.test(indented), JSON.stringify(indented));
+  assert.ok(!indented.includes("\n<"), JSON.stringify(indented));
+  // A line inside an inline code span that opens an HTML block interrupted the
+  // paragraph before the span closed.
+  const span = r7md("para `a\n<div onclick=alert(1)>click</div>\nb` end\n");
+  assert.equal(span, "para `a <div onclick=alert(1)>click</div> b` end\n");
+  // A fence Markdown reads as one is still written as one, indentation kept.
+  assert.equal(r7md("para\n   ```\ncode\n   ```\n"), "para\n   ```\ncode\n   ```\n");
+});
+
+test("round 7: exported Markdown leaves no destination, footnote or formula that Markdown reads as a link", () => {
+  // A control character ends a Markdown destination; the rest of it, written
+  // as `[text](javascript:…)`, was then a link of its own.
+  const tab = r7md("[the report](a\t[click here](javascript:alert(document.domain)))\n");
+  assert.ok(!/[\t\n\r]/.test(tab.trimEnd()), JSON.stringify(tab));
+  assert.ok(tab.includes("a%09"), tab);
+  for (const c of ["\u0001", "\u000b", "\u000c", "\u001f", "\u007f"]) {
+    assert.ok(!r7md(`[x](a${c}b)\n`).includes(c), `U+${c.charCodeAt(0).toString(16)} is percent-encoded`);
+  }
+  // `[^1]` is the one piece of output ending in a bare `]`.
+  assert.equal(r7md("note[^1](javascript:alert(1))\n\n=== note {#1 .footnote}\nn\n===\n").split("\n")[0], "note[^1]\\(javascript:alert(1))");
+  // A renderer without math reads `[text](dest)` inside `$…$` as a link.
+  assert.equal(r7md("$a [click](javascript:alert(1)) b$\n"), "$a [click]{}(javascript:alert(1)) b$\n");
+  assert.equal(r7md("=== math\n[x]: javascript:alert(1)\n[click](javascript:alert(1))\n===\n"), "$$\n{}[x]: javascript:alert(1)\n{}[click]{}(javascript:alert(1))\n$$\n");
+});
+
+test("round 7: a statechart with a character outside the BMP, or half of one, still draws", () => {
+  // A label was clipped by code units; a cut through an astral character left
+  // a lone surrogate in the picture, and the download link's
+  // `encodeURIComponent` threw on it — `--to html` wrote nothing at all.
+  const wide = "ship it " + "x".repeat(22) + "\u{1F600} then tell the buyer about it today";
+  for (let k = 20; k < 34; k++) {
+    const label = "y".repeat(k) + "\u{1F600}".repeat(20);
+    for (const part of wrapLabel(label)) assert.ok(part.isWellFormed(), `k=${k}: ${JSON.stringify(part)}`);
+  }
+  const build = (def) => buildStatechart({ body: JSON.stringify(def), attrs: {} }).model;
+  const m = build({ initial: "a", states: { a: { title: "t".repeat(27) + "\u{1F600}\u{1F600}" }, b: { final: true } }, transitions: [{ from: "a", to: "b", guard: wide }] });
+  const svg = statechartSvg(m, {});
+  assert.ok(svg.isWellFormed(), "the picture holds no lone surrogate");
+  assert.doesNotThrow(() => statechartSvgDataUrl(svg));
+  // A body that spells half a pair ("\ud800") is no body: it is read as a
+  // `data` block's JSON is (profile §2.2), which holds no such string.
+  const half = { initial: "a", states: { a: { title: "x\ud800" }, b: { final: true } }, transitions: [{ from: "a", to: "b" }] };
+  const refused = buildStatechart({ body: JSON.stringify(half), attrs: {} });
+  assert.equal(refused.model, null);
+  assert.deepEqual(refused.diagnostics.map((d) => d.code), ["statechart-body"]);
+  // A program can still hand one in as a value, and the picture's link survives it.
+  const lone = statechartSvg(buildStatechart({ body: "", attrs: { data: "#x" }, dataValue: half }).model, {});
+  assert.match(statechartSvgDataUrl(lone), /^data:image\/svg\+xml;charset=utf-8,/);
+  // The page as the CLI writes it, download link and all.
+  const dir = mkdtempSync(join(tmpdir(), "geml-sec-round7-svg-"));
+  try {
+    writeFileSync(join(dir, "m.geml"), `=== diagram {#m format=geml-statechart}\n${JSON.stringify({ initial: "a", states: { a: { title: "t".repeat(27) + "\u{1F600}\u{1F600}" }, b: { final: true } }, transitions: [{ from: "a", to: "b", guard: wide }] })}\n===\n`);
+    const r = spawnSync(process.execPath, [R7_CLI, "m.geml", "--to", "html"], { cwd: dir, encoding: "utf8", timeout: 60000 });
+    assert.equal(r.status, 0, r.stderr.split("\n").slice(0, 6).join("\n"));
+    assert.match(r.stdout, /Download SVG/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ── round 7: what a document can make a processor spend ─────────────────────
+
+const r7data = (fmt, body) => `=== data {#d format=${fmt}}\n${body}\n===\n`;
+
+test("round 7: a data body of numbers is read in time linear in its length", () => {
+  // The line of every number was counted from the top of the body: 120 KB of
+  // one-digit numbers took fifteen seconds in JSON, 400 KB a minute in EDN.
+  const json = r7timed(1500, "30000 JSON numbers", () => parse(r7data("json", "[\n" + Array(30000).fill("1").join(",\n") + "\n]")));
+  assert.equal(json.children[0].value.length, 30000);
+  const edn = r7timed(2000, "100000 EDN numbers", () => parse(r7data("edn", "[" + "1 ".repeat(100000) + "]")));
+  assert.equal(edn.children[0].value.length, 100000);
+  // …and each still gets the line it is on.
+  const where = parse(r7data("json", "[\n1,\n2,\n12345678901234567890,\n4\n]")).diagnostics.find((d) => d.code === "inexact-number");
+  assert.equal(where.line, 5);
+  const ednWhere = parse(r7data("edn", "[1\n 2\n 12345678901234567890\n 4]")).diagnostics.find((d) => d.code === "inexact-number");
+  assert.equal(ednWhere.line, 4);
+
+  // `/0+$/` on a literal's digits was tried from every zero: 200 KB of them took fifteen seconds.
+  for (const fmt of ["json", "yaml", "edn"]) {
+    const doc = r7timed(1500, `a ${fmt} number of 200000 zeros`, () => parse(r7data(fmt, (fmt === "yaml" ? "- 0.1" : "[0.1") + "0".repeat(200000) + (fmt === "yaml" ? "1" : "1]"))));
+    assert.ok(doc.diagnostics.some((d) => d.code === "inexact-number"), fmt);
+  }
+  assert.ok(!parse(r7data("json", "[0.100, 1.0, 100, 1e2]")).diagnostics.some((d) => d.code === "inexact-number"), "trailing zeros are still no inexactness");
+  // `\d+\.?\d*` split a run of digits between its halves in every way before failing.
+  const bad = r7timed(1500, "an EDN token of 80000 digits", () => parse(r7data("edn", "[" + "1".repeat(80000) + "e]")));
+  assert.ok(bad.diagnostics.some((d) => d.code === "data-parse"));
+  assert.deepEqual(parse(r7data("edn", "[1 1. 1.5 .5 -2.25e3 +7]")).children[0].value, [1, 1, 1.5, 0.5, -2250, 7]);
+});
+
+test("round 7: a record array is read as a relation once, however many views and charts read it", () => {
+  const records = (n) => "[" + Array.from({ length: n }, (_, i) => `{"k${i}":1}`).join(",") + "]";
+  // Every chart built the relation again: R records of R keys are R×R cells,
+  // and V charts over them were V×R×R — 36 KB took six seconds.
+  const charts = r7timed(2500, "400 charts over 1000 records", () =>
+    parse(r7data("json", records(1000)) + "\n" + "=== diagram {format=geml-chart type=bar data=#d x=k0 y=k1}\n===\n\n".repeat(400)));
+  assert.equal(charts.diagnostics.filter((d) => d.code === "chart-data-not-records").length, 400);
+
+  // A view of another document's data block: the document is read once and
+  // its relation built once, not once per view.
+  let reads = 0;
+  const other = r7data("json", '[{"a":1,"b":2},{"a":3}]');
+  const resolveDoc = (p) => { reads++; return p === "o.geml" ? other : null; };
+  const views = parse("=== view {src=o.geml#d}\n===\n\n".repeat(50), { resolveDoc, self: "h.geml" });
+  assert.equal(views.diagnostics.length, 0, JSON.stringify(views.diagnostics.slice(0, 2)));
+  assert.equal(reads, 1, "one read of o.geml for fifty views");
+  assert.equal(views.children[49].table.rows.length, 2);
+  // The same for charts over another document's block.
+  reads = 0;
+  const remoteCharts = parse("=== diagram {format=geml-chart type=bar data=o.geml#d x=a y=b}\n===\n\n".repeat(50), { resolveDoc, self: "h.geml" });
+  assert.equal(reads, 1, "one read of o.geml for fifty charts");
+  assert.equal(remoteCharts.diagnostics.filter((d) => d.code === "chart-data-not-records").length, 50, "each chart still reports its own missing value");
+
+  // §9.2: with the budget spent, a view's source in another document is
+  // refused before that document is read.
+  reads = 0;
+  const big = r7data("json", records(1000)); // a relation of 1000 × 1000 cells
+  const many = parse(Array.from({ length: 40 }, (_, i) => `=== view {src=o${i}.geml#d}\n===\n`).join("\n"), { resolveDoc: () => { reads++; return big; }, self: "h.geml" });
+  const refused = many.diagnostics.filter((d) => d.code === "table-too-large").length;
+  assert.ok(refused >= 35, `refused ${refused}`);
+  assert.ok(reads <= Math.ceil(BORROWED_CELLS / 1e6) + 1, `read ${reads} documents after a budget of ${BORROWED_CELLS} cells`);
+});
+
+test("round 7: a statechart nested past the data depth bound is no body, and a shared guard is checked once", () => {
+  // The body went through a bare JSON.parse, and the checks walk a guard's
+  // schema by recursion: 90 KB of `{"anyOf":[{},` overflowed the stack.
+  for (const guard of ['{"anyOf":[{},'.repeat(6000) + "{}" + "]}".repeat(6000), '{"items":'.repeat(16000) + "{}" + "}".repeat(16000)]) {
+    const body = `{"initial":"a","states":{"a":{},"b":{"final":true}},"transitions":[{"from":"a","to":"b","guard":${guard}}]}`;
+    let r;
+    assert.doesNotThrow(() => { r = buildStatechart({ body, attrs: {} }); });
+    assert.equal(r.model, null);
+    assert.deepEqual(r.diagnostics.map((d) => d.code), ["statechart-body"]);
+    assert.doesNotThrow(() => renderHtml(parse(`=== diagram {#m format=geml-statechart}\n${body}\n===\n`)));
+    assert.doesNotThrow(() => r7md(`=== diagram {#m format=geml-statechart}\n${body}\n===\n`));
+  }
+  // At the bound it is read, one past it is not (§3.2's depth, as a data block's JSON).
+  const nested = (n) => `{"initial":"a","states":{"a":{},"b":{"final":true}},"transitions":[{"from":"a","to":"b","guard":${'{"items":'.repeat(n)}{}${"}".repeat(n)}}]}`;
+  assert.notEqual(buildStatechart({ body: nested(196), attrs: {} }).model, null);
+  assert.equal(buildStatechart({ body: nested(198), attrs: {} }).model, null);
+
+  // n transitions guarded by one `#g` of n properties walked that schema n
+  // times, and looked each of its reads up in `vars` n times: 900 KB took 42 s.
+  const n = 12000;
+  const vars = Object.fromEntries(Array.from({ length: n }, (_, i) => [`v${i}`, { default: 0 }]));
+  const schema = { properties: Object.fromEntries(Array.from({ length: n }, (_, i) => [`v${i}`, { const: 0 }])) };
+  const body = JSON.stringify({ initial: "a", states: { a: {}, b: { final: true } }, vars, transitions: Array.from({ length: n }, () => ({ from: "a", to: "b", guard: "#g" })) });
+  const shared = r7timed(4000, "12000 transitions sharing one guard of 12000 properties", () => buildStatechart({ body, attrs: {}, resolveRef: () => schema }));
+  assert.deepEqual(shared.diagnostics, []);
+  assert.equal(shared.model.transitions[n - 1].reads.length, n);
+  // §2.5: what is wrong with a shared guard is said once, for the first
+  // transition that names it — n copies of each problem were n × m diagnostics.
+  const chart = (ts) => JSON.stringify({ initial: "a", states: { a: {}, b: { final: true } }, vars: {}, transitions: ts });
+  const said = (ts, resolveRef) => buildStatechart({ body: chart(ts), attrs: {}, resolveRef }).diagnostics.map((d) => d.message);
+  const three = [{ from: "a", to: "b", guard: "#g" }, { from: "a", to: "b", guard: "#g" }, { from: "a", to: "b", guard: "#g" }];
+  assert.deepEqual(said(three, () => ({ properties: { missing: { const: 1 } } })), ["a→b: the guard reads `missing`, which is not in `vars`"]);
+  assert.deepEqual(said(three, () => ({ bogus: 1 })), ['a→b: #g: unsupported keyword "bogus"']);
+  assert.deepEqual(said(three, () => undefined), ["a→b: `#g` does not resolve to a `data` block"]);
+  assert.deepEqual(said(three, () => [1]), ["a→b: `#g` is not a `data` block whose value is an object"]);
+  // Two references are two guards, and an object guard is its transition's own.
+  assert.equal(said([{ from: "a", to: "b", guard: "#g" }, { from: "a", to: "b", guard: "#h" }], () => ({ bogus: 1 })).length, 2);
+  assert.equal(said([{ from: "a", to: "b", guard: { bogus: 1 } }, { from: "a", to: "b", guard: { bogus: 1 } }]).length, 2);
+  const many = buildStatechart({ body: chart(Array.from({ length: 2000 }, () => ({ from: "a", to: "b", guard: "#g" }))), attrs: {}, resolveRef: () => ({ properties: Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`p${i}`, { const: 0 }])) }) });
+  assert.equal(many.diagnostics.length, 2000, "one diagnostic for each undeclared variable, not one for each transition as well");
+});
+
+test("round 7: Markdown that opens GEML fences it never closes converts in time linear in its length", () => {
+  // Each open looked for its close line by line to the end of the file.
+  const out = r7timed(2000, "40000 unclosed opens", () => mdToGeml("=== a\n".repeat(40000)));
+  assert.ok(out.geml.length > 0);
+  // What closes a block is unchanged: a bare run of its length, or its label.
+  const kept = mdToGeml("=== note {#n}\nSetext?\n===\n\n==== note {#m}\n=== x\n====\n\n=== note {#k}\ninside\n===== #k\n\n=== open\nnever closed\n").geml;
+  assert.match(kept, /=== note \{#n\}\nSetext\?\n===\n/);
+  assert.match(kept, /==== note \{#m\}\n=== x\n====\n/);
+  assert.match(kept, /=== note \{#k\}\ninside\n===== #k\n/);
+});
+
+test("round 7: a tree a format reader hands back is held to the data depth bound", () => {
+  // `valueFault` walked it by recursion, outside any try: a reader's tree four
+  // thousand deep was a RangeError out of parse().
+  const deep = (n) => { let v = 1; for (let i = 0; i < n; i++) v = [v]; return v; };
+  const reader = (n) => ({ format: "x-deep", extensions: [".xdeep"], read: () => ({ value: { a: deep(n) } }) });
+  const src = "=== data {#d format=x-deep}\nbody\n===\n";
+  for (const n of [200, 4000, 100000]) {
+    let doc;
+    assert.doesNotThrow(() => { doc = parse(src, { readers: [reader(n)] }); }, `depth ${n}`);
+    assert.deepEqual(doc.diagnostics.map((d) => d.code), ["data-parse"], `depth ${n}`);
+    assert.match(doc.diagnostics[0].message, /nesting deeper than 200 levels/);
+    assert.equal(doc.children[0].value, undefined);
+  }
+  const ok = parse(src, { readers: [reader(199)] });
+  assert.deepEqual(ok.diagnostics, []);
+});
+
+test("round 7: a form's pointers are resolved against an index of its members", () => {
+  // `members.find` per pointer: twenty thousand fields took 3.4 s.
+  const n = 40000;
+  const src = "=== meta\nprofile = geml-form/v1\n===\n\n==== form {#f}\n"
+    + Array.from({ length: n }, (_, i) => `=== form-field {#x${i} name=n${i} type=select options=#opts label=#lab}\n===\n`).join("")
+    + "=== form-options {#opts}\na\n===\n=== form-note {#lab}\nlabel\n===\n====\n";
+  const io = { readDoc: (rel) => (rel === "p.geml" ? src : null), hashFile: () => null, hashText: () => "0".repeat(64), durationOf: () => undefined };
+  const diags = r7timed(4000, "a form of 40000 fields", () => checkForm("p.geml", io));
+  assert.deepEqual(diags, []);
+  // A pointer that lands on nothing, or on the wrong kind of block, is still said.
+  const bad = "=== meta\nprofile = geml-form/v1\n===\n\n==== form {#f}\n=== form-field {#a name=a type=select options=#nope label=#opts}\n===\n=== form-options {#opts}\na\n===\n====\n";
+  const codes = checkForm("p.geml", { ...io, readDoc: () => bad }).map((d) => d.code);
+  assert.ok(codes.length >= 2, codes.join(","));
+});
+
+test("round 7: emphasis nests no deeper than the inline bound, so no walk of the tree can overflow", () => {
+  // `*a ` n times and its n closers built a tree n deep; at 4000 the renderer
+  // and the serializer overflowed the stack, at 8000 parse() itself did.
+  const nest = (n, o = "*", c = "*") => `${`${o}a `.repeat(n)}x${` b${c}`.repeat(n)}\n`;
+  const depth = (ns) => { let d = 0; for (let k = ns; k.length; k = k.flatMap((x) => x.children ?? [])) d++; return d - 1; };
+  for (const n of [4000, 20000]) {
+    let doc;
+    assert.doesNotThrow(() => { doc = r7timed(3000, `${n} nested emphasis`, () => parse(nest(n))); });
+    assert.deepEqual(doc.diagnostics.map((d) => d.code), ["inline-nesting-too-deep"]);
+    assert.equal(depth(doc.children[0].inlines), 100);
+    assert.doesNotThrow(() => renderHtml(doc));
+    assert.doesNotThrow(() => serialize(doc));
+    assert.doesNotThrow(() => gemlToMd(doc));
+    assert.doesNotThrow(() => JSON.stringify(doc));
+  }
+  // At the bound nothing is refused; one past it, the outermost pair stays literal.
+  const at = parse(nest(100));
+  assert.deepEqual(at.diagnostics, []);
+  assert.equal(depth(at.children[0].inlines), 100);
+  const past = parse(nest(101));
+  assert.deepEqual(past.diagnostics.map((d) => d.code), ["inline-nesting-too-deep"]);
+  assert.equal(depth(past.children[0].inlines), 100);
+  const flat = past.children[0].inlines;
+  assert.equal(flat[0].type, "text");
+  assert.ok(flat[0].value.startsWith("*a "), JSON.stringify(flat[0]));
+  assert.ok(flat[flat.length - 1].value.endsWith(" b*"), JSON.stringify(flat[flat.length - 1]));
+  // A link counts as a level, and strong and strikethrough are spans too.
+  const tooDeep = (src) => parse(src).diagnostics.filter((d) => d.code === "inline-nesting-too-deep").length;
+  assert.equal(tooDeep(`[${nest(100).trim()}](x)\n`), 1);
+  assert.equal(tooDeep(`[${nest(99).trim()}](x)\n`), 0);
+  assert.equal(parse(nest(5000, "**", "**")).diagnostics.map((d) => d.code).join(), "inline-nesting-too-deep");
+  assert.equal(parse(nest(5000, "~~", "~~")).diagnostics.map((d) => d.code).join(), "inline-nesting-too-deep");
+});
+
+test("round 7: a name of any length is compared in time linear in it", () => {
+  // The platform's NFD orders a run of combining marks by insertion: an id of
+  // forty thousand of them took 1.4 s per comparison, and nothing bounds an id.
+  const marks = "̖́".repeat(60000);
+  const doc = r7timed(3000, "an id and a heading of 120000 combining marks", () =>
+    parse(`=== note {#a${marks}}\nx\n===\n\n# H${marks}\n\nSee [[#a${marks}]].\n`));
+  assert.deepEqual(doc.diagnostics.filter((d) => d.severity === "error"), []);
+  // It is the same NFD, on every shape of text.
+  let seed = 7;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  const pool = ["a", "é", "e", "́", "̖", "̴", "ͅ", "̧", "̣", "ְ", "ּ", "़", "्", "゙", "ཱ", "ི", "ུ", "᷎", "\u{1d165}", "\u{1d16d}", "̈́", "ཱི", "ế", "한", "⃝", "ा", " ", "\ud800", "\u{1F600}"];
+  for (let round = 0; round < 300; round++) {
+    let s = "";
+    for (let k = 0, n = 1 + rnd(120); k < n; k++) s += pool[rnd(pool.length)];
+    if (round % 3 === 0) s += Array.from({ length: 40 }, () => pool[3 + rnd(20)]).join("");
+    assert.equal(nfd(s), s.normalize("NFD"), JSON.stringify(s));
+  }
+  assert.equal(nfd("a" + "̖́".repeat(200)), ("a" + "̖́".repeat(200)).normalize("NFD"));
+});
+
+test("round 7: `replace` compares the ids before and after against sets built once", () => {
+  // A set of every id was rebuilt for each id: 600 KB took half a minute.
+  const dir = mkdtempSync(join(tmpdir(), "geml-sec-round7-replace-"));
+  try {
+    const n = 40000;
+    writeFileSync(join(dir, "big.geml"), Array.from({ length: n }, (_, i) => `=== note {#n${i}}\nword${i === 7 ? " needle" : ""}\n===\n`).join("\n"));
+    const t0 = Date.now();
+    const r = spawnSync(process.execPath, [R7_CLI, "replace", "big.geml", "needle", "thread", "-o", "big.geml"], { cwd: dir, encoding: "utf8", timeout: 120000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(Date.now() - t0 < 15000, `took ${Date.now() - t0} ms`);
+    assert.match(readFileSync(join(dir, "big.geml"), "utf8"), /word thread/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("round 7: a `%%` line holding U+2028 is consumed like any other", () => {
+  // `.` does not cross U+2028, so the hidden-line pattern failed on `%%` +
+  // U+2028 while the paragraph rule still refused the line for its `%%`:
+  // nothing consumed it, and the scan stood there until memory ran out. Run in
+  // a child with a small heap: the failure was a dead process, not an error.
+  const probe = `import { parse } from ${JSON.stringify(join(process.cwd(), "dist/geml.js"))};` + String.raw`
+    for (const s of ["%%\u2028", "%%\u2029x\n", "a\n%%\u2028\nb\n", "  %% n\u2028m\n", "=== note\n%%\u2028\n===\n", "- x\n  %%\u2028\n"]) parse(s);
+    console.log(JSON.stringify(parse("a\n%%\u2028\nb\n").children.map((b) => b.kind)));`;
+  const r = spawnSync(process.execPath, ["--max-old-space-size=128", "--input-type=module", "-e", probe], { encoding: "utf8", timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr.split("\n").slice(0, 3).join(" | "));
+  assert.equal(r.stdout.trim(), JSON.stringify(["paragraph", "hidden", "paragraph"]));
+});
+
+test("round 7: only spaces and tabs may follow a closing run", () => {
+  // `trimEnd()` also dropped NBSP, U+FEFF, \v, \f and the Unicode spaces, so
+  // `===` + U+00A0 closed a block here and in no other implementation: the
+  // lines after it were live blocks in one reading and code in the other.
+  const kinds = (s) => parse(s).children.map((b) => (b.kind === "block" ? b.type : b.kind)).join(",");
+  for (const c of ["\u00a0", "\ufeff", "\v", "\f", "\u2002", "\u3000", "\u2028", "\u0085"]) {
+    assert.equal(kinds(`=== code\nbody\n===${c}\n\n=== embed {src=x.geml}\n===\n`), "code", `U+${c.codePointAt(0).toString(16)}`);
+  }
+  for (const c of ["", " ", "\t", " \t "]) assert.equal(kinds(`=== code\nbody\n===${c}\n\n=== note\nx\n===\n`), "code,note", JSON.stringify(c));
+});
+
+test("round 7: empty cells are one cell, so a padded relation costs its rows and not its cells", () => {
+  // A thousand records of one distinct key each are a million cells, all but
+  // a thousand of them empty. One object apiece, a block and a view over it
+  // held ~150 MB for 11 KB of text.
+  const records = "[" + Array.from({ length: 1000 }, (_, i) => `{"k${i}":1}`).join(",") + "]";
+  const doc = parse(`=== data {#d format=json}\n${records}\n===\n\n=== view {#v src=#d}\n===\n\n=== table {#t format=csv}\na,b,c\n1\n2,,3\n===\n`);
+  assert.deepEqual(doc.diagnostics.filter((d) => d.severity === "error"), []);
+  const view = doc.children[1].table;
+  assert.equal(view.rows.length, 1000);
+  assert.equal(view.rows[0][1], view.rows[999][0], "two empty cells of a relation are the same object");
+  assert.equal(view.rows[5][5].text, "1");
+  const padded = doc.children[2].table;
+  assert.equal(padded.rows[0][1], padded.rows[0][2], "and so are the cells a short row is padded with");
+  assert.equal(padded.rows[0][1], padded.rows[1][1], "and a cell written empty");
+  assert.ok(Object.isFrozen(padded.rows[0][1]), "shared, so nothing may write to it");
+  // The pass that writes a cell takes one of its own first: its neighbours stay empty.
+  const computed = parse('=== table {#t format=csv}\na,b,c\n1\n2\n===\n\n=== view {#v src=#t compute="b = a * 2"}\n===\n').children[1].table;
+  assert.deepEqual(computed.rows.map((r) => r.map((c) => c.text)), [["1", "2", ""], ["2", "4", ""]]);
+  assert.equal(computed.rows[0][2], computed.rows[1][2]);
+  assert.notEqual(computed.rows[0][1], computed.rows[1][1]);
+  // Ten such blocks in a child with a small heap: they did not fit in 1.5 GB.
+  const probe = `import { parse } from ${JSON.stringify(join(process.cwd(), "dist/geml.js"))};
+    const records = "[" + Array.from({ length: 1000 }, (_, i) => '{"k' + i + '":1}').join(",") + "]";
+    const src = Array.from({ length: 10 }, (_, b) => "=== data {#d" + b + " format=json}\\n" + records + "\\n===\\n\\n=== view {src=#d" + b + "}\\n===\\n").join("\\n");
+    console.log(parse(src).children.filter((b) => b.table && b.table.rows.length === 1000).length);`;
+  const r = spawnSync(process.execPath, ["--max-old-space-size=400", "--input-type=module", "-e", probe], { encoding: "utf8", timeout: 120000 });
+  assert.equal(r.status, 0, r.stderr.split("\n").slice(0, 3).join(" | "));
+  // (A view's copy of its source spends the borrowed-cells budget, so four of the ten keep their rows.)
+  assert.equal(Number(r.stdout.trim()), Math.floor(BORROWED_CELLS / 1e6));
+});
+
+test("round 7: a reference, a projection and an embed find their block through one index of the tree", () => {
+  // Each walked the whole document for its target: 473 KB of projections took 5 s.
+  const n = 8000;
+  const src = Array.from({ length: n }, (_, i) => `=== text {#t${i}}\nword ${i}\n===\n`).join("\n")
+    + "\n=== table {#t format=csv}\na,b\n1,2\n===\n\n=== data {#d}\n{\"a\": 1}\n===\n\n"
+    + '![[#t[1]["a"]]] '.repeat(n) + "\n\n" + Array.from({ length: n }, (_, i) => `![[#t${i}]]`).join(" ") + "\n\n" + '[[#d["a"]]] '.repeat(n) + "\n";
+  const doc = r7timed(2500, `${3 * n} references over ${n} blocks`, () => parse(src));
+  assert.deepEqual(doc.diagnostics.filter((d) => d.severity === "error"), []);
+  // The index answers what the walk answered: the first block that carries an id, a section for a heading.
+  const dup = parse("=== text {#x}\nfirst\n===\n\n=== text {#x}\nsecond\n===\n\nSee ![[#x]] and ![[#nope]].\n");
+  assert.deepEqual(dup.diagnostics.map((d) => d.code).sort(), ["duplicate-id", "unresolved-reference"]);
+  assert.match(renderHtml(dup), /data-src="#x">first<\/span> and/);
+});
+
+test("round 7: a borrowed document spends its host's budget of borrowed cells, not one of its own", () => {
+  // Each document read for a `src=doc.geml#id` got a fresh 4,000,000 cells:
+  // forty small ones over one large file held 2.8 GB.
+  const cells = 240000;
+  const files = { "big.csv": "a,b,c,d\n" + "1,2,3,4\n".repeat(cells / 4) };
+  for (let i = 0; i < 40; i++) files[`d${i}.geml`] = "=== table {#t src=big.csv format=csv}\n===\n";
+  let reads = 0;
+  const doc = parse(Array.from({ length: 40 }, (_, i) => `=== view {#v${i} src=d${i}.geml#t}\n===\n`).join("\n"),
+    { resolveDoc: (p) => { if (p === "big.csv") reads++; return files[p] ?? null; }, self: "host.geml" });
+  const kept = doc.children.filter((b) => b.table && b.table.rows.length > 0).length;
+  // A view and the table it reads are 2 × `cells` of the one budget.
+  assert.ok(kept >= 1 && kept <= Math.ceil(BORROWED_CELLS / (2 * cells)), `${kept} views kept rows`);
+  assert.equal(doc.diagnostics.filter((d) => d.code === "table-too-large").length, 40 - kept);
+  assert.ok(reads <= kept + 1, `the large file was read ${reads} times`);
+});
+
+test("round 7: looking for a block's last change walks the history once", () => {
+  // Each revision was rebuilt from the nearest keyframe: n revisions applied
+  // n²/2 patches, and three thousand took fifteen seconds to look through.
+  const dir = mkdtempSync(join(tmpdir(), "geml-sec-round7-history-"));
+  try {
+    const doc = join(dir, "d.geml"), side = join(dir, "d.gemlhistory");
+    const body = (k) => `=== note {#keep}\nnever changes\n===\n\n=== note {#moves}\nrevision ${k}\n${"filler line\n".repeat(40)}===\n`;
+    for (let k = 0; k < 600; k++) { writeFileSync(doc, body(k)); save({ gemlPath: doc, historyPath: side, summary: `r${k}`, at: new Date(Date.UTC(2026, 0, 1, 0, 0, k)) }); }
+    const first = (block, id) => firstChangedContent(side, block, (full) => full.split(`=== note {#${id}}`)[1]?.split("\n===\n")[0]);
+    const none = r7timed(300, "600 revisions that never changed the block", () => first("\nnever changes", "keep"));
+    assert.equal(none, undefined);
+    // …and it still finds the revision before the last change, with its text.
+    const hit = first("\nrevision 599\n" + "filler line\n".repeat(40).trimEnd(), "moves");
+    assert.match(hit.text, /revision 598\n/);
+    assert.equal(verify(side, doc).ok, true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("round 7: a URL scheme is looked for no further than one can run", () => {
+  // The whole string was stripped of controls and spaces before the scheme
+  // was matched, at the cost of its length on every call — and a `[[` that
+  // fails to be a reference asks with everything up to its `]]`: 27,000
+  // nested `[[a:` (158 KB) took 1.4 s, and twice that four times as long.
+  const n = 27000;
+  const doc = r7timed(500, `${n} nested openers that carry a scheme`, () => parse("[[a:".repeat(n) + "#x" + "]]".repeat(n) + "\n"));
+  assert.equal(doc.diagnostics.filter((d) => d.code === "unresolved-reference").length, 0, "a target with a scheme is no reference");
+  // The answer is the one the stripped reading gave: the allowlist is evaded no more than before.
+  for (const [url, want] of [["java\tscript:alert(1)", "javascript"], ["\x01JavaScript:x", "javascript"], ["  https://x", "https"], ["a/b:c", null], [":x", null], ["9a:x", null], ["a+b.c-d:x", "a+b.c-d"], ["", null], ["mailto", null], ["j a v a s c r i p t :x", "javascript"]]) {
+    assert.equal(r7schemeOf(url), want, JSON.stringify(url));
+  }
+  assert.equal(r7isSafeUrl("java\tscript:alert(1)"), false);
+  assert.equal(r7isSafeUrl("\x01javascript:x"), false);
+  assert.equal(r7isSafeUrl("notes/a:b.geml"), true);
+});
+
+test("round 7: a value `{{key}}` brings in is gated at the sink like a destination that was written", () => {
+  // The value now reaches a link's destination and an image's source (§4), so
+  // the scheme allowlist has to see the text with the value in place.
+  const doc = (v) => parse(`=== meta\nv = ${JSON.stringify(v)}\n===\n\n[t]({{v}}) ![a]({{v}}) [u](java{{v}})\n`);
+  const html = renderHtml(doc("javascript:alert(1)"), { source: "t.geml" });
+  assert.doesNotMatch(html, /javascript:/i);
+  assert.doesNotMatch(renderHtml(doc("script:alert(1)"), { source: "t.geml" }), /href="javascript:/i, "a scheme put together from text and a value");
+  const [link, , image] = doc("data:text/html,<script>1</script>").children[1].inlines;
+  assert.equal(link.href ?? "", "");
+  assert.equal(image.src, "");
+  // A value is text where it stands in prose: it opens no link and no HTML.
+  const prose = renderHtml(parse('=== meta\nv = "[x](javascript:alert(1)) <img src=x onerror=1>"\n===\n\nsee {{v}}\n'), { source: "t.geml" });
+  assert.doesNotMatch(prose, /<a [^>]*javascript:|<img src=x/);
+});
+

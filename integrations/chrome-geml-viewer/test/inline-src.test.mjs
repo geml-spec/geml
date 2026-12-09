@@ -2,7 +2,7 @@
 // so no browser is needed. Verifies that inlined data flows through a normal
 // parse — data, compute, and chart resolution all work on it.
 import { parse } from "../../../geml-parser/dist/geml.js";
-import { hasSrcTable, inlineSrcTables, looksTabular, fenceFor } from "../src/inline-src.js";
+import { hasSrcTable, inlineSrcTables, looksTabular, fenceFor, holdsLabeledClose } from "../src/inline-src.js";
 import { strict as assert } from "node:assert";
 
 let passed = 0;
@@ -152,6 +152,49 @@ await test("a .jsonl src= gets format=jsonl injected on inlining, so verificatio
   const doc = parse(out);
   assert.equal(doc.diagnostics.length, 0);
   assert.ok(doc.children.find((b) => b.type === "diagram").chart, "chart drew from the inlined records");
+});
+
+await test("a .csv or .tsv src= on a data block is inlined as records, with its format injected", async () => {
+  const raw = '=== data {#rows src=rows.csv}\n===\n\n=== view {#big src=#rows where="n > 1"}\n===\n';
+  const out = await inlineSrcTables(raw, (s) => s, async () => "k, n\na, 1\nb, 2\n");
+  assert.match(out.split("\n")[0], /format=csv/);
+  const doc = parse(out);
+  assert.equal(doc.diagnostics.length, 0);
+  assert.deepEqual(doc.children[0].value, [{ k: "a", n: "1" }, { k: "b", n: "2" }]);
+  assert.deepEqual(doc.children[1].table.rows.map((r) => r.map((c) => c.text)), [["b", "2"]]);
+
+  const tsv = await inlineSrcTables("=== data {#rows src=rows.tsv}\n===\n", (s) => s, async () => "k\tn\na\t1\n");
+  assert.match(tsv.split("\n")[0], /format=tsv/);
+  assert.deepEqual(parse(tsv).children[0].value, [{ k: "a", n: "1" }]);
+
+  // An error page is not delimited text: the block stays external.
+  const page = '=== data {#rows src=rows.csv}\n===\n';
+  assert.equal(await inlineSrcTables(page, (s) => s, async () => "<html>404</html>"), page);
+});
+
+await test("round 7: a fetched body that holds a labeled close is left external — it cannot end the block it is read into", async () => {
+  // `=== #id` closes its block at ANY fence length (§3), so the longer fence
+  // fenceFor picks does not contain it. Inlined, the lines after it were read
+  // as blocks of the host document: a heading, a link, an embed of a file the
+  // reader never asked for.
+  const tail = "\n\n# Injected\n\n[Sign in again](https://attacker.example/login)\n\n=== embed {src=private.geml}\n===\n";
+  const cases = [
+    ['=== data {#d src=rows.csv}\n===\n\nEnd.\n', "k,v\na,1\n=== #d" + tail],
+    ['=== table {#t format=csv src=rows.csv}\n===\n\nEnd.\n', "k,v\na,1\n===== #t" + tail],
+    ['=== view {src=rows.csv}\n===\n\nEnd.\n', "k,v\na,1\n===#view-src-1" + tail],
+    ['=== view {#v src=rows.csv}\n===\n\nEnd.\n', "k,v\na,1\n=== #v-src\t" + tail],
+    ['=== data {#d src=rows.csv}\n===\n\nEnd.\n', "k,v\r\na,1\r\n=== #d\r" + tail],
+  ];
+  for (const [host, body] of cases) {
+    const out = await inlineSrcTables(host, (s) => s, async () => body);
+    assert.equal(out, host, `left as written: ${host.split("\n")[0]}`);
+    const kinds = parse(out).children.map((b) => (b.kind === "block" ? b.type : b.kind));
+    assert.ok(!kinds.includes("heading") && !kinds.includes("embed"), kinds.join(", "));
+  }
+  assert.equal(holdsLabeledClose("a,b\n=== not a close\n====\n== #x\n ===#x\n"), false, "only the labeled-close shape counts");
+  // A body without one is inlined as before, bare `=` runs and all.
+  const ok = await inlineSrcTables('=== data {#d src=rows.csv}\n===\n', (s) => s, async () => "k,v\na,===\n");
+  assert.deepEqual(parse(ok).children[0].value, [{ k: "a", v: "===" }]);
 });
 
 await test("a fetched body the data engine rejects leaves the block external", async () => {

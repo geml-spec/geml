@@ -1290,5 +1290,176 @@
     "want": {
       "refused": "bad-address"
     }
+  },
+  {
+    "name": "coordinate: `delim=` re-splits a tsv body, and a cell is written on that delimiter",
+    "geml": "=== table {#t format=tsv delim=\";\"}\nk; v\na; 1\n===\n",
+    "op": {
+      "verb": "set",
+      "address": "#t[1][\"v\"]",
+      "content": "2"
+    },
+    "want": {
+      "text": "=== table {#t format=tsv delim=\";\"}\nk; v\na; 2\n===\n"
+    }
+  },
+  {
+    "name": "coordinate: in a tsv body that `delim=` re-splits, a tab is data — a value holding one is written",
+    "geml": "=== table {#t format=tsv delim=\";\"}\nk; v\na; 1\n===\n",
+    "op": {
+      "verb": "set",
+      "address": "#t[1][\"v\"]",
+      "content": "x\ty"
+    },
+    "want": {
+      "text": "=== table {#t format=tsv delim=\";\"}\nk; v\na; x\ty\n===\n"
+    }
+  },
+  {
+    "name": "coordinate: a value holding the delimiter a `delim=` names is refused, in a tsv body too",
+    "geml": "=== table {#t format=tsv delim=\";\"}\nk; v\na; 1\n===\n",
+    "op": {
+      "verb": "set",
+      "address": "#t[1][\"v\"]",
+      "content": "3;4"
+    },
+    "want": {
+      "refused": "bad-address"
+    }
+  },
+  {
+    "name": "coordinate: a delimiter outside the Basic Multilingual Plane is one character, and a cell is written on it",
+    "geml": "=== table {#t format=csv delim=\"😀\"}\nk😀 v\na😀 1\n===\n",
+    "op": {
+      "verb": "set",
+      "address": "#t[1][\"v\"]",
+      "content": "2"
+    },
+    "want": {
+      "text": "=== table {#t format=csv delim=\"😀\"}\nk😀 v\na😀 2\n===\n"
+    }
+  },
+  {
+    "name": "coordinate: a value holding such a delimiter is refused",
+    "geml": "=== table {#t format=csv delim=\"😀\"}\nk😀 v\na😀 1\n===\n",
+    "op": {
+      "verb": "set",
+      "address": "#t[1][\"v\"]",
+      "content": "x😀y"
+    },
+    "want": {
+      "refused": "bad-address"
+    }
+  },
+  {
+    "name": "coordinate: a `delim=` written as a digit is that character, for a write as for a read",
+    "geml": "=== table {#t format=csv delim=0}\nk0 v\na0 b\n===\n",
+    "op": {
+      "verb": "set",
+      "address": "#t[1][\"v\"]",
+      "content": "c"
+    },
+    "want": {
+      "text": "=== table {#t format=csv delim=0}\nk0 v\na0 c\n===\n"
+    }
+  },
+  {
+    "name": "folded head: a cell is written in the body, not on the head's continuation line",
+    "geml": "=== table {#t format=csv \\\nheader=1}\nA,B\n1,2\n3,4\n===\n",
+    "op": {
+      "verb": "set",
+      "address": "#t[1][\"A\"]",
+      "content": "9"
+    },
+    "want": {
+      "text": "=== table {#t format=csv \\\nheader=1}\nA,B\n9,2\n3,4\n===\n"
+    }
+  },
+  {
+    "name": "folded head: a member is written into the value the body holds",
+    "geml": "=== data {#d \\\n  format=json}\n{\"a\": [1, 2]}\n===\n",
+    "op": {
+      "verb": "set",
+      "address": "#d[\"b\"]",
+      "content": "9"
+    },
+    "want": {
+      "text": "=== data {#d \\\n  format=json}\n{\"a\": [1, 2], \"b\": 9}\n===\n"
+    }
+  },
+  {
+    "name": "folded head: an element of a jsonl body",
+    "geml": "=== data {#d \\\nformat=jsonl}\n{\"a\":1}\n{\"a\":2}\n===\n",
+    "op": {
+      "verb": "set",
+      "address": "#d[1][\"a\"]",
+      "content": "9"
+    },
+    "want": {
+      "text": "=== data {#d \\\nformat=jsonl}\n{\"a\":1}\n{\"a\":9}\n===\n"
+    }
+  },
+  {
+    "name": "folded head: a meta key",
+    "geml": "=== meta {#m \\\n.x}\ntitle = \"a\"\n===\n",
+    "op": {
+      "verb": "set",
+      "address": "#meta[\"title\"]",
+      "content": "b"
+    },
+    "want": {
+      "text": "=== meta {#m \\\n.x}\ntitle = \"b\"\n===\n"
+    }
+  },
+  {
+    "name": "folded head: the body is what lies between the whole head and the close",
+    "geml": "=== note {#a \\\n.x}\nold\n===\n\nafter\n",
+    "op": {
+      "verb": "set",
+      "address": "#a",
+      "part": "body",
+      "content": "new"
+    },
+    "want": {
+      "text": "=== note {#a \\\n.x}\nnew\n===\n\nafter\n"
+    }
+  },
+  {
+    "name": "folded head: the head is every line of it",
+    "geml": "=== note {#a \\\n.x}\nold\n===\n\nafter\n",
+    "op": {
+      "verb": "set",
+      "address": "#a",
+      "part": "head",
+      "content": "=== note {#a .y}"
+    },
+    "want": {
+      "text": "=== note {#a .y}\nold\n===\n\nafter\n"
+    }
+  },
+  {
+    "name": "refused: folded head, a body that would close the block and plant a sibling",
+    "geml": "=== note {#a \\\n.x}\nold\n===\n\nafter\n",
+    "op": {
+      "verb": "set",
+      "address": "#a",
+      "part": "body",
+      "content": "hidden k=v}\nnew\n===\n\n=== note {#planted}\np\n==="
+    },
+    "want": {
+      "refused": "bad-content"
+    }
+  },
+  {
+    "name": "coordinate: an edn map is lined up under its key until that would pass column 80; deeper maps keep their parent's indent",
+    "geml": "=== data {#d format=edn}\n{:x 1 :kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk {:a 1 :kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk {:b 2 :c {:d 3 :e 4}}} \"é😀\" {:p 1 :q 2}}\n===\n",
+    "op": {
+      "verb": "set",
+      "address": "#d[\":x\"]",
+      "content": "2"
+    },
+    "want": {
+      "text": "=== data {#d format=edn}\n{:x 2\n :kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk {:a 1\n                                                      :kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk {:b 2\n                                                       :c {:d 3\n                                                           :e 4}}}\n \"é😀\" {:p 1\n       :q 2}}\n===\n"
+    }
   }
 ]

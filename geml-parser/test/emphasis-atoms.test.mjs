@@ -156,4 +156,57 @@ test("HTML render emits <em> around the <a> (the GEP-0007 motivating bug)", () =
   assert.ok(para.length > 0 && !para.includes("*"), "no literal asterisks leak into the paragraph");
 });
 
+// What the conformance projection cannot show: a table cell's inline nodes, a
+// link's attribute object, and the plain text a block keeps beside its nodes.
+
+test("a `\\` closing a table cell's text or a heading's is a backslash: only a line of prose ends in a hard break", () => {
+  // Read as a break, a cell `C:\dir\` lost its last character in every rendering.
+  const cell = parse("=== table {format=csv}\npath,n\nC:\\dir\\,1\n===\n").children[0].table.rows[0][0];
+  assert.deepEqual(cell.inlines, [{ type: "text", value: "C:\\dir\\" }]);
+  assert.match(renderHtml(parse("=== table\n| a |\n|---|\n| C:\\dir\\ |\n===\n"), { source: "t.geml" }), /C:\\dir\\</);
+  assert.deepEqual(parse("# Head\\ \n").children[0].inlines, [{ type: "text", value: "Head\\" }]);
+  // …while the last line of a paragraph and of a list item is a line end.
+  assert.deepEqual(parse("done\\").children[0].inlines, [{ type: "text", value: "done" }, { type: "break" }]);
+  assert.deepEqual(parse("- done\\\n").children[0].items[0].inlines, [{ type: "text", value: "done" }, { type: "break" }]);
+  // It is written back as the `\` that ends the line, with no blank line after it.
+  assert.equal(serialize(parse("one\\\n\n- a\\\n- b\n")), "one\\\n\n- a\\\n- b\n");
+});
+
+test("a value `{{key}}` was replaced by is text and nothing else, wherever it stands", () => {
+  const doc = (v, body) => parse(`=== meta\nv = ${JSON.stringify(v)}\nk = "a"\n===\n\n=== note {#a}\nx\n===\n\n${body}\n`);
+  // No character of it is markup, and it closes nothing.
+  assert.deepEqual(doc("*b* [t](#a) `c`", "x {{v}} y").children[2].inlines, [{ type: "text", value: "x *b* [t](#a) `c` y" }]);
+  const [link] = doc("a]b", "[{{v}}](#a)").children[2].inlines;
+  assert.equal(link.type, "link");
+  assert.deepEqual(link.children, [{ type: "text", value: "a]b" }]);
+  // The block's own `text` reads with the value in place, as before.
+  assert.equal(doc("*b*", "x {{v}} y").children[2].text, "x *b* y");
+  assert.equal(doc("V", "## H {{v}}").children[2].text, "H V");
+  assert.equal(doc("V", "- [x] {{v}}").children[2].items[0].text, "V");
+  // A destination, a target, an alt and an id carry it; a link's attribute object does not.
+  const ns = doc("img", '[d](https://e.test/{{v}}/){title="{{v}}"} ![{{v}} alt]({{v}}.png) [[#{{k}}]] [^{{k}}]').children[2].inlines.filter((n) => n.type !== "text");
+  assert.equal(ns[0].href, "https://e.test/img/");
+  assert.equal(ns[0].attrs.title, "{{v}}");
+  assert.equal(ns[1].alt, "img alt");
+  assert.equal(ns[1].src, "img.png");
+  assert.equal(ns[2].anchor, "a");
+  assert.equal(ns[3].ref, "a");
+  // A value that spells a URL scheme is still gated at the sink.
+  const [bad] = doc("javascript:alert(1)", "[t]({{v}})").children[2].inlines;
+  assert.equal(bad.href ?? "", "", "an unsafe scheme reached the model");
+  assert.doesNotMatch(renderHtml(doc("javascript:alert(1)", "[t]({{v}}) ![a]({{v}})"), { source: "t.geml" }), /javascript:/);
+  // Many marks in one text, each read once: no rescanning from each of them.
+  const many = doc("#a", "[[{{v}}]] ".repeat(4000));
+  assert.equal(many.children[2].inlines.filter((n) => n.type === "autoref").length, 4000);
+  assert.deepEqual(errors(many), []);
+});
+
+test("a footnote's id is what stands before the first `]` on its line, and the model keeps it as written", () => {
+  const ns = parse("=== note {#a}\nx\n===\n\n[^a] [^ my note ] [^]\n").children[1].inlines;
+  assert.deepEqual(ns.filter((n) => n.type === "footnote").map((n) => n.ref), ["a", "my note"]);
+  assert.equal(ns[ns.length - 1].value, " [^]");
+  assert.deepEqual(parse("[^my note]\n").diagnostics.map((d) => d.code), ["unresolved-footnote"]);
+  assert.equal(serialize(parse("=== note {#a}\nx\n===\n\n[^my note] [^a]\n")), "=== note {#a}\nx\n===\n\n[^my note] [^a]\n");
+});
+
 console.log(`\nemphasis-atoms: ${passed} test(s) passed.`);

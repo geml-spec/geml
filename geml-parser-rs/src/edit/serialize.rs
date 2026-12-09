@@ -190,21 +190,34 @@ fn ser_seq(ns: &[Inline], esc: bool) -> String {
     ns.iter().map(|n| ser_inline(n, esc)).collect()
 }
 
-fn reparses_to(text: &str, ns: &[Inline]) -> bool {
+fn reparses_to(text: &str, ns: &[Inline], line_end: bool) -> bool {
     let mut diags = Diags::default();
     let mut ctx = InlineCtx::new(&[], &mut diags, 1);
+    ctx.line_end = line_end;
     parse_inline(text, &mut ctx) == ns
 }
 
 /// An inline sequence that re-parses to the same tree: verbatim when that
-/// round-trips, escaped otherwise.
-pub fn ser_inlines(ns: &[Inline]) -> String {
-    let lazy = ser_seq(ns, false);
-    if reparses_to(&lazy, ns) {
+/// round-trips, escaped otherwise. `line_end`: the text is a paragraph's or
+/// a list item's, where a `\` closing it reads as a hard break (§5.1).
+pub fn ser_inlines(ns: &[Inline], line_end: bool) -> String {
+    // A hard break that ends such a text is the `\` ending its last line: the
+    // line end is already there, and a second one after it would be a blank
+    // line — under a list item, one that makes the list loose.
+    let last = line_end && matches!(ns.last(), Some(Inline::Break));
+    let whole = |esc: bool| {
+        let mut text = ser_seq(ns, esc);
+        if last {
+            text.pop();
+        }
+        text
+    };
+    let lazy = whole(false);
+    if reparses_to(&lazy, ns, line_end) {
         return lazy;
     }
-    let escaped = ser_seq(ns, true);
-    if reparses_to(&escaped, ns) {
+    let escaped = whole(true);
+    if reparses_to(&escaped, ns, line_end) {
         return escaped;
     }
     escaped.replace("![[", "\\![[")
@@ -212,17 +225,29 @@ pub fn ser_inlines(ns: &[Inline]) -> String {
 
 fn ser_list(list: &List, indent: &str) -> String {
     let mut out: Vec<String> = Vec::new();
-    let start = list.start as i64;
+    // As the number it is: through an `i64`, a start past its range wrapped —
+    // `-9223372036854775808.` — and overflowed outright in a debug build.
     for (k, item) in list.items.iter().enumerate() {
-        let marker = if list.ordered { format!("{}. ", start + k as i64) } else { "- ".to_string() };
+        let marker = if list.ordered { format!("{}. ", crate::num::es_string(list.start + k as f64)) } else { "- ".to_string() };
         let task = match item.checked {
             None => "",
             Some(true) => "[x] ",
             Some(false) => "[ ] ",
         };
-        let text = ser_inlines(&item.inlines);
+        let text = ser_inlines(&item.inlines, true);
         let mut parts = text.split('\n');
-        let head = parts.next().unwrap_or("");
+        let first = parts.next().unwrap_or("");
+        // An item that is no task but whose text opens like a task marker (it
+        // was written `\[x] …`, or a `{{key}}` brought the brackets in) keeps
+        // the escape: written bare, it came back as a task.
+        let c: Vec<char> = first.chars().take(4).collect();
+        let like_a_task = item.checked.is_none()
+            && c.len() >= 3
+            && c[0] == '['
+            && matches!(c[1], ' ' | 'x' | 'X')
+            && c[2] == ']'
+            && matches!(c.get(3), None | Some(' ' | '\t'));
+        let head = if like_a_task { format!("\\{first}") } else { first.to_string() };
         out.push(format!("{indent}{marker}{task}{head}"));
         let cont_indent = format!("{indent}{}", " ".repeat(marker.len() + task.len()));
         for l in parts {
@@ -299,14 +324,14 @@ pub fn ser_item(it: &Item) -> String {
     match it {
         Item::Heading(h) => {
             let attrs = ser_attrs(Some(&h.id), &h.classes, &h.attrs);
-            let text = ser_inlines(&h.inlines);
+            let text = ser_inlines(&h.inlines, false);
             if attrs.is_empty() {
                 format!("{} {text}", "#".repeat(h.level))
             } else {
                 format!("{} {text} {attrs}", "#".repeat(h.level))
             }
         }
-        Item::Paragraph(p) => esc_block_starts(&ser_inlines(&p.inlines)),
+        Item::Paragraph(p) => esc_block_starts(&ser_inlines(&p.inlines, true)),
         Item::Hidden(h) => {
             if h.text.is_empty() {
                 "%%".to_string()

@@ -127,7 +127,9 @@ fn write_body(ix: &Indexed, unit: &Unit, raw: &str, plan: impl FnOnce(&[String])
     let span = unit.span;
     let close = has_close_fence(&lines, span);
     let body_end = if close { span.end - 1 } else { span.end };
-    let body: Vec<String> = lines[(span.start + 1).min(body_end)..body_end].iter().map(|l| strip_eol(l).to_string()).collect();
+    // The body starts after the head, however many lines the head is folded over (§4).
+    let body_start = (span.start + super::get::folded_head(&lines, span.start).1).min(body_end);
+    let body: Vec<String> = lines[body_start..body_end].iter().map(|l| strip_eol(l).to_string()).collect();
     let planned = match plan(&body) {
         Ok(b) => b,
         // Content the value tree cannot hold: the block would carry `data-parse`.
@@ -142,7 +144,7 @@ fn write_body(ix: &Indexed, unit: &Unit, raw: &str, plan: impl FnOnce(&[String])
         // Nothing there to delete: nothing is written.
         Err(NotPlanned::Absent) => return Ok(ix.text.to_string()),
     };
-    let mut head = lines.get(span.start).copied().unwrap_or("").to_string();
+    let mut head = lines[span.start.min(body_start)..body_start].concat();
     if !head.is_empty() && !head.ends_with('\n') && !head.ends_with('\r') {
         head.push('\n');
     }

@@ -92,6 +92,13 @@ pub fn parse_with(text: &str, opts: &Options) -> Document {
 /// text's own `meta` declares: for a slice of a document, which carries no
 /// `meta` of its own and is read as the document it was cut from.
 pub(crate) fn parse_under(text: &str, opts: &Options, vocab: Option<&[String]>) -> Document {
+    parse_on(text, opts, vocab, std::rc::Rc::default())
+}
+
+/// A parse that books the cells it reads from elsewhere against `budget`
+/// (§9.2): a budget of its own for a document read in its own right, and for
+/// one read to resolve a reference, the budget of the document that names it.
+pub(crate) fn parse_on(text: &str, opts: &Options, vocab: Option<&[String]>, budget: std::rc::Rc<table::Borrowed>) -> Document {
     let norm = normalize::normalize(text);
     let lines = normalize::lines(&norm);
     // A document is read under the vocabularies its own `meta` declares, so
@@ -113,7 +120,7 @@ pub(crate) fn parse_under(text: &str, opts: &Options, vocab: Option<&[String]>) 
     if vocab.has("geml-form/v1") {
         check::form::structure(&children, None, &mut diags);
     }
-    let cx = resolve::Ctx { vocab: &vocab, declared: &declared, name: &opts.name, host: opts.host, markdown: opts.markdown, lines: &lines };
+    let cx = resolve::Ctx { vocab: &vocab, declared: &declared, name: &opts.name, host: opts.host, markdown: opts.markdown, lines: &lines, budget };
     let mut doc = resolve::finish(children, diags, &cx);
     if opts.checks && !doc.profiles.is_empty() {
         doc.profile_diagnostics = check::run(&doc, opts.host);

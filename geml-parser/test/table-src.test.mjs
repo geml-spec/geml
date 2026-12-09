@@ -102,7 +102,7 @@ test("borrowing an id that publishes no relation is an error", () => {
   writeFileSync(join(dir, "host.geml"), "=== note {#prose}\nnot a table\n===\n\n=== view {#copy src=#prose}\n===\n");
   const r = cli(dir, "check", "host.geml");
   assert.equal(r.status, 1);
-  assert.match(r.stdout + r.stderr, /not a table or view/i);
+  assert.match(r.stdout + r.stderr, /not a table, a view or a record-array data block/i);
 });
 
 // ---------------------------------------------------------------------------
@@ -331,7 +331,7 @@ test("a cross-document target that is not a table names that, not `unresolved`",
     const r = spawnSync(process.execPath, [cli, "check", host], { encoding: "utf8", timeout: 60_000 });
     return (r.stdout ?? "") + (r.stderr ?? "");
   };
-  assert.match(check("other.geml#rows"), /is not a table or view/);
+  assert.match(check("other.geml#rows"), /is not a table, a view or a record-array data block/);
   assert.match(check("other.geml#nosuchid"), /unresolved reference/);
   assert.match(check("missing.geml#rows"), /cannot resolve document/);
 });

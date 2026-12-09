@@ -33,8 +33,25 @@ const isoDate = (v: Value | undefined): boolean => {
 };
 
 /** ECMAScript 正则，按 `u` 标志读（profile §2）。 */
+// 分组套得比这更深的 `pattern=` 不去编译，当作读不懂：正则引擎按分组层数递归，
+// 几千层括号（几 KB）就能把栈打穿——Rust 实现里是整个进程 abort。两个实现在同一处停。
+export const PATTERN_NESTING = 200;
+/** `pattern` 里分组套了多少层：字符类里的括号和转义掉的括号不算。 */
+export function patternNesting(p: string): number {
+  let depth = 0, max = 0, inClass = false;
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i];
+    if (c === "\\") i++;
+    else if (inClass) { if (c === "]") inClass = false; }
+    else if (c === "[") inClass = true;
+    else if (c === "(") { if (++depth > max) max = depth; }
+    else if (c === ")" && depth > 0) depth--;
+  }
+  return max;
+}
 const isPattern = (v: Value | undefined): boolean => {
   if (typeof v !== "string" && typeof v !== "number") return false;
+  if (patternNesting(String(v)) > PATTERN_NESTING) return false;
   try { new RegExp(String(v), "u"); return true; } catch { return false; }
 };
 
@@ -92,7 +109,10 @@ export function checkForm(entry: string, io: ProfileIO): ProfileDiagnostic[] {
   // `form-note` 上。group 的文字不是引用 —— GEP 只给 form-field 的属性这条规则。
   const checkMembers = (form: B): void => {
     const members = membersOf(form);
-    const find = (v: string): B | undefined => (v.startsWith("#") ? members.find((m) => m.id === v.slice(1)) : undefined);
+    // 按 id 建一次索引（同名取靠前的那个）：每个指针各扫一遍成员，n 个字段就是 n² 次比较。
+    const byId = new Map<string, B>();
+    for (const m of members) if (m.id !== undefined && !byId.has(m.id)) byId.set(m.id, m);
+    const find = (v: string): B | undefined => (v.startsWith("#") ? byId.get(v.slice(1)) : undefined);
     const used = new Set<B>();
     const named = (t: B | undefined): string => (t === undefined ? "nothing in this form" : `a \`${t.type}\``);
     for (const f of members) {

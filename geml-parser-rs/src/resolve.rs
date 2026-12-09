@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::bounds::CHAIN_DEPTH;
 use crate::diag::Diags;
@@ -85,6 +86,10 @@ pub struct Snap {
     pub attrs: Vec<(String, Value)>,
     pub table: Option<Table>,
     pub value: Option<Value>,
+    /// The value read as a relation (§6.1), once it has been asked for.
+    pub relation: std::cell::OnceCell<Result<Rc<crate::table::RecordRelation>, String>>,
+    /// A `data` block with no value tree in this run: what reads it defers.
+    pub deferred: bool,
     pub line: usize,
     pub has_body: bool,
     /// The body holds exactly one non-empty paragraph and nothing else.
@@ -114,6 +119,14 @@ fn count_blocks(items: &[Item]) -> usize {
 }
 
 impl Snap {
+    /// §6.1: the block's value read as a relation — built the first time it is
+    /// asked for, and that one handed to every view and chart after. `None`
+    /// when the block has no value.
+    pub fn record_relation(&self) -> Option<&Result<Rc<crate::table::RecordRelation>, String>> {
+        let value = self.value.as_ref()?;
+        Some(self.relation.get_or_init(|| crate::table::read_records(value).map(Rc::new)))
+    }
+
     pub fn attr_text(&self, k: &str) -> Option<String> {
         self.attrs.iter().find(|(x, _)| x == k).and_then(|(_, v)| v.scalar_text())
     }
@@ -143,6 +156,8 @@ pub fn snapshot(items: &[Item]) -> Vec<Snap> {
                 attrs: b.attrs.clone(),
                 table: b.table.clone(),
                 value: b.value.clone(),
+                relation: Default::default(),
+                deferred: b.deferred,
                 line: b.line,
                 has_body: b.has_body(),
                 one_paragraph: {
@@ -309,7 +324,7 @@ impl Index {
     fn tree(&self, mut v: &Value, steps: &[Step]) -> Result<Coord, String> {
         for s in steps {
             v = match (s, v) {
-                (Step::Index(n), Value::Array(a)) => a.get(*n as usize).ok_or_else(|| format!("index {n} is past the end"))?,
+                (Step::Index(n), Value::Array(a)) => usize::try_from(*n).ok().and_then(|i| a.get(i)).ok_or_else(|| format!("index {n} is past the end"))?,
                 (Step::Key(k), Value::Object(_)) => v.get(k).ok_or_else(|| format!("no key \"{k}\""))?,
                 _ => return Err("the value tree has no such node".into()),
             };
@@ -389,19 +404,22 @@ impl Index {
     }
 }
 
-fn row_text(r: &[Cell]) -> String {
+fn row_text(r: &[Arc<Cell>]) -> String {
     r.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(", ")
 }
 
 fn table_coord(t: &Table, steps: &[Step]) -> Result<Coord, String> {
     let col = |name: &str| t.columns.iter().position(|c| c == name).ok_or_else(|| format!("no column \"{name}\""));
     match steps {
-        [Step::Index(n)] => match (*n as usize).checked_sub(1).and_then(|i| t.rows.get(i)) {
+        // `try_from`, not `as`: on a 32-bit `usize` an index of 2^32 + k kept
+        // its low half and read row k, with nothing said.
+        [Step::Index(n)] => match usize::try_from(*n).ok().and_then(|n| n.checked_sub(1)).and_then(|i| t.rows.get(i)) {
             Some(r) => Ok(Coord::Row(row_text(r))),
             None => Err(format!("row {n} is past the last row")),
         },
         [Step::Index(n), Step::Key(c)] => {
-            let r = (*n as usize).checked_sub(1).and_then(|i| t.rows.get(i)).ok_or_else(|| format!("row {n} is past the last row"))?;
+            let r =
+                usize::try_from(*n).ok().and_then(|n| n.checked_sub(1)).and_then(|i| t.rows.get(i)).ok_or_else(|| format!("row {n} is past the last row"))?;
             Ok(Coord::Leaf(r[col(c)?].text.clone()))
         }
         [Step::Word(w)] if w == "summary" => match &t.summary {
@@ -512,7 +530,10 @@ impl<'a> Resolver<'a> {
     /// The index of another document, parsed in its own right. It reads its own
     /// data and table files — a coordinate into one answers from it, as it
     /// renders — but no further document, so its own references are not
-    /// followed (§9.3).
+    /// followed (§9.3). What it reads it books against this document's budget
+    /// (§9.2): given one of its own, each borrowed document read up to the
+    /// whole budget and stayed cached — forty 70-byte documents over one
+    /// 195 KB file held 788 MB.
     pub fn document(&self, doc: &str) -> Result<Rc<Index>, Target> {
         let Some(host) = self.host else { return Err(Target::NoHost) };
         // §3.3: against this document's directory, then against the root.
@@ -524,7 +545,8 @@ impl<'a> Resolver<'a> {
         }
         let parsed = crate::host::read_from(host, &self.name, doc).map(|text| {
             let leaves = Leaves(host);
-            let d = crate::parse_with(&text, &crate::Options { name: key.clone(), recognize: true, host: Some(&leaves), checks: false, markdown: false });
+            let opts = crate::Options { name: key.clone(), recognize: true, host: Some(&leaves), checks: false, markdown: false };
+            let d = crate::parse_on(&text, &opts, None, self.budget.clone());
             Rc::new(Index::of(&d))
         });
         self.cache.borrow_mut().insert(key, parsed.clone());
@@ -595,6 +617,8 @@ pub struct Ctx<'a> {
     pub markdown: bool,
     /// The document's lines, for what Markdown finds in the text itself.
     pub lines: &'a [String],
+    /// What the cells read from elsewhere are booked against (§9.2).
+    pub budget: Rc<Borrowed>,
 }
 
 /// What a Markdown document's links may target besides its ids: GitHub's
@@ -697,9 +721,11 @@ pub fn finish(mut children: Vec<Item>, mut diags: Diags, cx: &Ctx) -> Document {
     let md = cx.markdown;
     walk_mut(&mut children, &mut |it| match it {
         Item::Paragraph(p) if p.code => p.inlines = vec![Inline::Code(p.source.clone())],
-        Item::Paragraph(p) => p.inlines = parse_inline(&p.source, &mut InlineCtx::new(&meta, &mut diags, p.line).with_markdown(md)),
+        Item::Paragraph(p) => p.inlines = parse_inline(&p.source, &mut InlineCtx::new(&meta, &mut diags, p.line).with_markdown(md).at_line_end()),
         Item::Heading(h) => h.inlines = parse_inline(&h.text, &mut InlineCtx::new(&meta, &mut diags, h.line).with_markdown(md)),
-        Item::List(l) => list_items_mut(l, &mut |li| li.inlines = parse_inline(&li.source, &mut InlineCtx::new(&meta, &mut diags, li.line).with_markdown(md))),
+        Item::List(l) => {
+            list_items_mut(l, &mut |li| li.inlines = parse_inline(&li.source, &mut InlineCtx::new(&meta, &mut diags, li.line).with_markdown(md).at_line_end()))
+        }
         _ => {}
     });
     let md_refs = md.then(|| {
@@ -718,10 +744,15 @@ pub fn finish(mut children: Vec<Item>, mut diags: Diags, cx: &Ctx) -> Document {
     });
 
     // §3.2 and §6: data values and table models; an unsafe embed is blanked.
-    // §9.2: one budget for every relation the document reads from elsewhere.
-    let budget = Rc::new(Borrowed::default());
+    // §9.2: one budget for every relation the document reads from elsewhere,
+    // and for what the documents it borrows from read in their turn.
+    let budget = cx.budget.clone();
     blocks_mut(&mut children, &mut |b| match b.type_name.as_str() {
-        "data" => b.value = crate::data::read_data(b, &mut diags, cx.host.map(|h| (h, cx.name))),
+        "data" => match crate::data::read_data(b, &mut diags, cx.host.map(|h| (h, cx.name))) {
+            crate::data::Read::Value(v) => b.value = Some(v),
+            crate::data::Read::Deferred => b.deferred = true,
+            crate::data::Read::Failed => {}
+        },
         "table" => b.table = crate::table::read_table(b, &mut diags, cx.host.map(|h| (h, cx.name)), &budget, cx.markdown),
         "embed" => {
             if let Some(src) = b.attr_text("src") {
@@ -801,6 +832,13 @@ pub fn finish(mut children: Vec<Item>, mut diags: Diags, cx: &Ctx) -> Document {
     inlines_mut(&mut children, &mut |nodes, line| {
         nodes_mut(nodes, &mut |n| resolve_inline(n, line, &resolver, &mut diags, md_refs.as_ref()));
     });
+    // A Markdown wikilink that names a GEML document and no fragment: the
+    // document must be there, as for a link to it.
+    for (doc, line) in std::mem::take(&mut diags.named) {
+        if let Err(t) = resolver.document(&doc) {
+            resolver.report(t, &format!("`{doc}`"), line, &mut diags);
+        }
+    }
     // A table's cells are inline content, resolved at the table's line. A
     // view's are copies of its source's, and say what those say; whatever they
     // fail on was reported on the source.
@@ -810,8 +848,10 @@ pub fn finish(mut children: Vec<Item>, mut diags: Diags, cx: &Ctx) -> Document {
         let Some(t) = b.table.as_mut() else { return };
         let mut quiet = Diags::default();
         let out = if own { &mut diags } else { &mut quiet };
-        for cell in t.rows.iter_mut().flatten() {
-            if let Some(nodes) = cell.inlines.as_mut() {
+        // A cell with inline content is this relation's own from here on:
+        // the cell a view shares with its source is resolved once for each.
+        for cell in t.rows.iter_mut().flatten().filter(|c| c.inlines.is_some()) {
+            if let Some(nodes) = Arc::make_mut(cell).inlines.as_mut() {
                 nodes_mut(nodes, &mut |n| resolve_inline(n, line, &resolver, out, md_refs.as_ref()));
             }
         }
@@ -921,6 +961,32 @@ fn through(i: usize, j: usize, v: &mut Views, diags: &mut Diags) -> Source {
     borrow_copy(v.results[j].as_ref(), v.snaps[i].line, &format!("the view `{}`", v.snaps[i].id.clone().unwrap_or_default()), &v.resolver.budget, diags)
 }
 
+/// §6.1: what a `data` block gives a view. Its record array is a relation;
+/// with no value tree in this run it defers the view as a remote table does
+/// (§3.3); a body no engine accepted, and a value that is no record array,
+/// publish none.
+fn data_source(t: &Snap, what: &str, line: usize, budget: &Borrowed, diags: &mut Diags) -> Source {
+    let Some(value) = &t.value else {
+        if t.deferred {
+            return Source::Relation(None);
+        }
+        diags.push("view-source-not-a-relation", line, format!("{what} names a `data` block whose body gave no value, so it publishes no relation"));
+        return Source::Failed;
+    };
+    // Built once per block (`Snap::record_relation`): two thousand views over
+    // one record array each built it again, budget spent or not.
+    match t.record_relation().unwrap_or_else(|| unreachable!("{value:?} is a value")) {
+        Ok(made) => {
+            made.report(line, diags);
+            borrow_copy(Some(&made.table), line, what, budget, diags)
+        }
+        Err(why) => {
+            diags.push("view-source-not-a-relation", line, format!("{what} names a `data` block that is no relation: {why}"));
+            Source::Failed
+        }
+    }
+}
+
 fn start_view(i: usize, v: &mut Views, diags: &mut Diags) -> Start {
     let snaps = v.snaps;
     let s = &snaps[i];
@@ -956,10 +1022,11 @@ fn start_view(i: usize, v: &mut Views, diags: &mut Diags) -> Start {
                                 2 => return Start::Ready(through(i, j, v, diags)),
                                 _ => return Start::Wait(j),
                             },
+                            "data" => source = data_source(&snaps[j], &format!("`src={src}`"), s.line, budget, diags),
                             t => return fail(diags, "view-source-not-a-relation", format!("`src={src}` names a `{t}` block, which publishes no relation")),
                         }
                     }
-                    Some(_) => return fail(diags, "view-source-not-a-relation", format!("`src={src}` names no table or view")),
+                    Some(_) => return fail(diags, "view-source-not-a-relation", format!("`src={src}` names no table, view or record-array data block")),
                     None => return fail(diags, "unresolved-reference", format!("`src={src}` names an id no block declares")),
                 }
             } else if let Some((doc, anchor)) = src.split_once('#').filter(|(d, _)| is_geml_doc(d)) {
@@ -975,6 +1042,7 @@ fn start_view(i: usize, v: &mut Views, diags: &mut Diags) -> Start {
                         Some(t) if t.type_name == "table" || t.type_name == "view" => {
                             source = borrow_copy(t.table.as_ref(), s.line, &format!("`src={src}`"), budget, diags)
                         }
+                        Some(t) if t.type_name == "data" => source = data_source(t, &format!("`src={src}`"), s.line, budget, diags),
                         Some(t) => {
                             return fail(
                                 diags,
@@ -982,7 +1050,7 @@ fn start_view(i: usize, v: &mut Views, diags: &mut Diags) -> Start {
                                 format!("`src={src}` names a `{}` block, which publishes no relation", t.type_name),
                             )
                         }
-                        None => return fail(diags, "view-source-not-a-relation", format!("`src={src}` names no table or view")),
+                        None => return fail(diags, "view-source-not-a-relation", format!("`src={src}` names no table, view or record-array data block")),
                     },
                 }
             } else {
@@ -1022,6 +1090,7 @@ fn finish_view(i: usize, source: Source, v: &mut Views, diags: &mut Diags) {
         children: vec![],
         data: vec![],
         value: None,
+        deferred: false,
         table: None,
         line: s.line,
         body_start: s.line + 1,
@@ -1280,21 +1349,6 @@ fn check_code_route(src: &str, fetch: bool, r: &Resolver, line: usize, diags: &m
     }
 }
 
-fn records_table(recs: &[Value]) -> Table {
-    let mut cols: Vec<String> = Vec::new();
-    for r in recs {
-        if let Value::Object(m) = r {
-            for (k, _) in m {
-                if !cols.contains(k) {
-                    cols.push(k.clone());
-                }
-            }
-        }
-    }
-    let rows = recs.iter().map(|r| cols.iter().map(|c| Cell::text(r.get(c).and_then(|v| v.scalar_text()).unwrap_or_default())).collect()).collect();
-    Table::new(cols, rows, None)
-}
-
 fn check_diagram(s: &Snap, r: &Resolver, diags: &mut Diags) {
     let line = s.line;
     let format = s.attr_text("format").unwrap_or_default();
@@ -1359,16 +1413,30 @@ fn check_diagram(s: &Snap, r: &Resolver, diags: &mut Diags) {
         }
     };
     let Some((index, found, _)) = r.report(r.target(doc, anchor), &format!("`data={data}`"), line, diags) else { return };
-    let table = match index.block(found) {
+    // Read where it stands: a chart that copied its table, or built a data
+    // block's relation for itself, paid for the whole of it once per chart.
+    let held;
+    let table: &Table = match index.block(found) {
         None => {
             diags.push("chart-data-not-a-table", line, format!("`data={data}` names no table or data block"));
             return;
         }
         Some(t) => match t.type_name.as_str() {
-            "table" | "view" => t.table.clone(),
-            "data" => match records(t.value.as_ref(), &named, &format!("`data={data}`"), line, diags) {
-                Ok(t) => t,
-                Err(()) => return,
+            "table" | "view" => match &t.table {
+                // A relation of another document that kept no rows because
+                // the budget that document shares with this one was spent
+                // (§9.2): that document's own report is not this one's, so
+                // the chart says it.
+                Some(t) if doc.is_some() && t.rows.is_empty() && r.budget.spent(line, &format!("`data={data}`"), diags) => return,
+                Some(t) => t,
+                None => return,
+            },
+            "data" => match records(t.value.as_ref(), t.record_relation(), &named, &format!("`data={data}`"), line, diags) {
+                Ok(Some(made)) => {
+                    held = made;
+                    &held.table
+                }
+                Ok(None) | Err(()) => return,
             },
             t => {
                 diags.push("chart-data-not-a-table", line, format!("`data={data}` names a `{t}` block, which is neither a table nor a data block"));
@@ -1376,15 +1444,34 @@ fn check_diagram(s: &Snap, r: &Resolver, diags: &mut Diags) {
             }
         },
     };
-    let Some(t) = table else { return };
-    check_columns(&t, &named, &ys, &rows, line, diags);
+    check_columns(table, &named, &ys, &rows, line, diags);
 }
 
 /// A record array as a chart reads it (§7.1): `Ok(None)` when the value
 /// arrives at render time, `Err` once a violation is reported.
-fn records(value: Option<&Value>, named: &[String], what: &str, line: usize, diags: &mut Diags) -> Result<Option<Table>, ()> {
+type Made = Result<Rc<crate::table::RecordRelation>, String>;
+fn records(
+    value: Option<&Value>,
+    made: Option<&Made>,
+    named: &[String],
+    what: &str,
+    line: usize,
+    diags: &mut Diags,
+) -> Result<Option<Rc<crate::table::RecordRelation>>, ()> {
     match value {
         Some(Value::Array(recs)) if !recs.is_empty() && recs.iter().all(|r| matches!(r, Value::Object(_))) => {
+            // §7.1: the relation §6.1 reads from a record array, the one a
+            // view derives from — the block's own when it has one already.
+            // Past `table-cells` it is reported, and no chart is checked
+            // against rows that were not kept.
+            let table = match made.cloned().unwrap_or_else(|| crate::table::read_records(value.expect("matched as Some")).map(Rc::new)) {
+                Ok(t) if t.over.is_none() => t,
+                Ok(t) => {
+                    t.report(line, diags);
+                    return Err(());
+                }
+                Err(_) => return Err(()),
+            };
             for (n, rec) in recs.iter().enumerate() {
                 for c in named {
                     if !matches!(rec.get(c), Some(v) if v.scalar_text().is_some()) {
@@ -1393,7 +1480,7 @@ fn records(value: Option<&Value>, named: &[String], what: &str, line: usize, dia
                     }
                 }
             }
-            Ok(Some(records_table(recs)))
+            Ok(Some(table))
         }
         None => Ok(None),
         _ => {
@@ -1402,7 +1489,6 @@ fn records(value: Option<&Value>, named: &[String], what: &str, line: usize, dia
         }
     }
 }
-
 /// A chart's `data=` file (§7.1): a `.csv`/`.tsv` file standing for a table —
 /// a local one read at build time as a table's `src=` is (§6), a remote one
 /// by the renderer; or a local `.json`/`.jsonl` record source, read here
@@ -1445,7 +1531,7 @@ fn chart_file(data: &str, named: &[String], r: &Resolver, line: usize, diags: &m
                 diags.push("inexact-number", line, crate::num::inexact_message(&lit, &shown));
             }
             match crate::data::engine_each(format, &text) {
-                Ok(v) => records(Some(&v), named, &format!("`data={data}`"), line, diags).ok().flatten(),
+                Ok(v) => records(Some(&v), None, named, &format!("`data={data}`"), line, diags).ok().flatten().map(|made| made.table.clone()),
                 Err(fails) => {
                     for f in fails {
                         if let crate::data::Fail::Parse(l, m) = f {

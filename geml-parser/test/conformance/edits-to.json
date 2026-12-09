@@ -72,5 +72,152 @@
     "geml": "see \\{{第2版}} and \\{{Cafe\u0301}} here\n",
     "op": {"verb": "to", "to": "geml"},
     "want": {"output": "see \\{{第2版}} and \\{{Cafe\u0301}} here\n"}
+  },
+  {
+    "name": "to md: a code span's line endings are written as the spaces Markdown reads them as",
+    "geml": "para `a\n<div onclick=alert(1)>click</div>\nb` end\n",
+    "op": {"verb": "to", "to": "md"},
+    "want": {"output": "para `a <div onclick=alert(1)>click</div> b` end\n"}
+  },
+  {
+    "name": "to md: a code span whose delimiters are indented past a fence's three spaces is an inline span",
+    "geml": "para\n     ```\n<details open ontoggle=alert(1)>x</details>\n     ```\n",
+    "op": {"verb": "to", "to": "md"},
+    "want": {"output": "para\n     ` <details open ontoggle=alert(1)>x</details>      `\n"}
+  },
+  {
+    "name": "to md: a code span on its own lines, indented as a fence may be, stays a fence",
+    "geml": "para\n   ```\ncode\n   ```\n",
+    "op": {"verb": "to", "to": "md"},
+    "want": {"output": "para\n   ```\ncode\n   ```\n"}
+  },
+  {
+    "name": "to md: a control character in a destination is percent-encoded",
+    "geml": "[the report](a\t[click here](javascript:alert(document.domain)))\n",
+    "op": {"verb": "to", "to": "md"},
+    "want": {"output": "[the report](a%09[click%20here](javascript:alert(document.domain)))\n"}
+  },
+  {
+    "name": "to md: a parenthesis after a footnote reference is escaped",
+    "geml": "note[^1](javascript:alert(1))\n\n=== note {#1 .footnote}\nn\n===\n",
+    "op": {"verb": "to", "to": "md"},
+    "want": {"output": "note[^1]\\(javascript:alert(1))\n\n[^1]: n\n"}
+  },
+  {
+    "name": "to md: a formula holds nothing Markdown reads as a link",
+    "geml": "$a [click](javascript:alert(1)) b$\n\n=== math\n[x]: javascript:alert(1)\n[click](javascript:alert(1))\n===\n",
+    "op": {"verb": "to", "to": "md"},
+    "want": {"output": "$a [click]{}(javascript:alert(1)) b$\n\n$$\n{}[x]: javascript:alert(1)\n{}[click]{}(javascript:alert(1))\n$$\n"}
+  },
+  {
+    "name": "to md: a list numbered past the integers keeps its number",
+    "geml": "99999999999999999999. a\n99999999999999999999. b\n",
+    "op": {"verb": "to", "to": "md"},
+    "want": {"output": "100000000000000000000. a\n100000000000000000000. b\n"}
+  },
+  {
+    "name": "to geml: a list numbered past the integers keeps its number",
+    "geml": "99999999999999999999. a\n99999999999999999999. b\n",
+    "op": {"verb": "to", "to": "geml"},
+    "want": {"output": "100000000000000000000. a\n100000000000000000000. b\n"}
+  },
+  {
+    "name": "to md: a statechart is a Mermaid stateDiagram-v2 — states by id or alias, the start and the finals, each edge labelled by its guard",
+    "geml": "=== meta\nprofile = \"geml-statechart/v1\"\n===\n\n=== diagram {#order format=geml-statechart}\n{\"initial\":\"unpaid\",\"vars\":{\"paid\":{\"type\":\"boolean\",\"default\":false}},\"states\":{\"unpaid\":{\"title\":\"Unpaid\"},\"in-review\":{\"title\":\"In review\"},\"done\":{\"final\":true}},\"transitions\":[{\"from\":\"unpaid\",\"to\":\"in-review\",\"guard\":{\"properties\":{\"paid\":{\"const\":true}}}},{\"from\":\"in-review\",\"to\":\"done\",\"guard\":\"the reviewer agrees\"},{\"from\":\"in-review\",\"to\":\"unpaid\"}]}\n===\n",
+    "op": {
+      "verb": "to",
+      "to": "md"
+    },
+    "want": {
+      "output": "---\nprofile: geml-statechart/v1\n---\n\n```mermaid\nstateDiagram-v2\n    state \"Unpaid\" as unpaid\n    state \"In review\" as s0\n    [*] --> unpaid\n    unpaid --> s0 : paid\n    s0 --> done : the reviewer agrees\n    s0 --> unpaid\n    done --> [*]\n```\n"
+    }
+  },
+  {
+    "name": "to md: a guard that is a reference is labelled with the reference's id and not followed, in this document or another",
+    "geml": "=== meta\nprofile = \"geml-statechart/v1\"\n===\n\n=== diagram {#order format=geml-statechart}\n{\"initial\":\"a\",\"vars\":{\"paid\":{\"type\":\"boolean\",\"default\":false}},\"states\":{\"a\":{},\"b\":{},\"c\":{\"final\":true}},\"transitions\":[{\"from\":\"a\",\"to\":\"b\",\"guard\":\"#g\"},{\"from\":\"b\",\"to\":\"c\",\"guard\":\"rules.geml#late\"},{\"from\":\"a\",\"to\":\"c\",\"guard\":\"x.geml#h and more\"}]}\n===\n",
+    "op": {
+      "verb": "to",
+      "to": "md"
+    },
+    "want": {
+      "output": "---\nprofile: geml-statechart/v1\n---\n\n```mermaid\nstateDiagram-v2\n    [*] --> a\n    a --> b : g\n    b --> c : late\n    a --> c : x.geml h and more\n    c --> [*]\n```\n"
+    }
+  },
+  {
+    "name": "to md: a statechart with an error is its body in a json fence, and one whose body repeats a member name is such a chart",
+    "geml": "=== meta\nprofile = \"geml-statechart/v1\"\n===\n\n=== diagram {#order format=geml-statechart}\n{\"initial\":\"nowhere\",\"states\":{\"a\":{}},\"transitions\":[]}\n===\n\n=== diagram {#twice format=geml-statechart}\n{\"initial\":\"a\",\"initial\":\"a\",\"states\":{\"a\":{\"final\":true}},\"transitions\":[]}\n===\n",
+    "op": {
+      "verb": "to",
+      "to": "md"
+    },
+    "want": {
+      "output": "---\nprofile: geml-statechart/v1\n---\n\n```json\n{\"initial\":\"nowhere\",\"states\":{\"a\":{}},\"transitions\":[]}\n```\n\n```json\n{\"initial\":\"a\",\"initial\":\"a\",\"states\":{\"a\":{\"final\":true}},\"transitions\":[]}\n```\n"
+    }
+  },
+  {
+    "name": "to geml: a hard break that ends a paragraph or a list item is written as the `\\` that ends its last line",
+    "geml": "one\\\ntwo\\\n\n- a\\\n- b\n",
+    "op": {
+      "verb": "to",
+      "to": "geml"
+    },
+    "want": {
+      "output": "one\\\ntwo\\\n\n- a\\\n- b\n"
+    }
+  },
+  {
+    "name": "to geml: a heading's closing backslash is a backslash, and is written so that it stays one",
+    "geml": "# Head\\ \n\npara\\ \n",
+    "op": {
+      "verb": "to",
+      "to": "geml"
+    },
+    "want": {
+      "output": "# Head\\ {#head}\n\npara\\ \n"
+    }
+  },
+  {
+    "name": "to geml: a footnote whose id is no NAME is written back as it was",
+    "geml": "=== note {#a}\nx\n===\n\nSee [^my note] and [^a].\n",
+    "op": {
+      "verb": "to",
+      "to": "geml"
+    },
+    "want": {
+      "output": "=== note {#a}\nx\n===\n\nSee [^my note] and [^a].\n"
+    }
+  },
+  {
+    "name": "to md: a value `{{key}}` was replaced by is written as text, its markup characters escaped",
+    "geml": "=== meta\nv = \"*b* [t](u)\"\n===\n\nx {{v}} y and [docs](https://example.test/{{v}})\n",
+    "op": {
+      "verb": "to",
+      "to": "md"
+    },
+    "want": {
+      "output": "---\nv: \"*b* [t](u)\"\n---\n\nx \\*b\\* \\[t\\](u) y and [docs](https://example.test/*b*%20[t](u))\n"
+    }
+  },
+  {
+    "name": "to geml: a list item that is no task but opens like a task marker keeps its escape, and a task keeps its marker",
+    "geml": "- \\[x] not a task\n- \\[ ]\n- [x] a task\n- [link] text\n",
+    "op": {
+      "verb": "to",
+      "to": "geml"
+    },
+    "want": {
+      "output": "- \\[x] not a task\n- \\[ ]\n- [x] a task\n- [link] text\n"
+    }
+  },
+  {
+    "name": "to geml: a value that reads `[x]` is written so that it marks nothing",
+    "geml": "=== meta\nv = \"[x] done\"\n===\n\n- {{v}}\n",
+    "op": {
+      "verb": "to",
+      "to": "geml"
+    },
+    "want": {
+      "output": "=== meta\nv = [x] done\n===\n\n- \\[x] done\n"
+    }
   }
 ]

@@ -265,7 +265,37 @@ fn pattern(v: Option<&Value>) -> bool {
         Some(n @ Value::Number(_)) => n.scalar_text().unwrap_or_default(),
         _ => return false,
     };
-    regress::Regex::with_flags(&text, "u").is_ok()
+    // The engine compiles by recursion on the groups: two thousand nested
+    // ones (4 KB) overflowed the stack — an abort, not an error — and three
+    // thousand trapped the wasm build for good. Past the bound a pattern is
+    // not compiled, and reads as one that is no regular expression.
+    pattern_nesting(&text) <= PATTERN_NESTING && regress::Regex::with_flags(&text, "u").is_ok()
+}
+
+/// How deep a `pattern=` may nest its groups and still be compiled.
+pub const PATTERN_NESTING: usize = 200;
+
+/// How deep a pattern nests its groups: a parenthesis inside a character
+/// class, or escaped, is not one.
+fn pattern_nesting(p: &str) -> usize {
+    let (mut depth, mut max, mut in_class, mut escaped) = (0usize, 0usize, false, false);
+    for c in p.chars() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if in_class {
+            in_class = c != ']';
+        } else if c == '[' {
+            in_class = true;
+        } else if c == '(' {
+            depth += 1;
+            max = max.max(depth);
+        } else if c == ')' {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    max
 }
 
 /// The profile's §5 MAY: a constraint value unreadable in its key's own terms.

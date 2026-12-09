@@ -124,8 +124,8 @@ the refusal.
 ## What it implements
 
 - §0 normalization; §2 paragraphs and lists; §3 typed blocks, fences, labeled
-  closes, the ``` shield, line folding; §3.2 `json`, `jsonl` and the `yaml`
-  subset under I-JSON's limits; §4 attributes, NFD names, heading ids, prose
+  closes, the ``` shield, line folding; §3.2 `json`, `jsonl`, `csv`, `tsv` and
+  the `yaml` subset under I-JSON's limits; §4 attributes, NFD names, heading ids, prose
   addresses, merged `meta`, interpolation; §5 inline atoms and emphasis by
   delimiter-run flanking, references and coordinates; §6 tables; §6.1 views,
   with the full `compute`/`where`/`by`/`order`/`limit`/`select`/`summary`

@@ -9,9 +9,10 @@ import { strict as assert } from "node:assert";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parse, renderHtml, serialize } from "../dist/geml.js";
+import { parse, readerProblems, renderHtml, serialize } from "../dist/geml.js";
 import { gemlToMd } from "../dist/to-md.js";
-import { valueFault } from "../dist/ijson.js";
+import { isIndexKey, memberNames, noteKeys, sortedJson, valueFault, writtenKeys } from "../dist/ijson.js";
+import { delimitedFormatOf, delimitedLines, delimitedRecords, naturalDelimiter, readDelimited } from "../dist/table.js";
 
 let passed = 0;
 function test(name, fn) { fn(); passed++; console.log("ok", name); }
@@ -161,14 +162,20 @@ test("cross-document: a chart may target a remote data block; a table src= may N
   assert.equal(chart.diagnostics.length, 0);
 
   // GEP-0012: a block target belongs to `view`, and a table pointed at one says
-  // so. The original point survives on the view: a `data` block publishes a
-  // value tree, not a relation, so the column algebra has nothing to work on.
+  // so.
   const tableSrc = parse('=== table {#t src=b.geml#log}\n===\n', { resolveDoc });
   assert.ok(errs(tableSrc).some((d) => d.code === "table-source-is-block"),
     "a table borrows a data FILE; a block's output is a view's business");
+  // §6.1: a record array is a relation, so a view derives from it there too.
   const viewSrc = parse('=== view {#v src=b.geml#log}\n===\n', { resolveDoc });
-  assert.ok(errs(viewSrc).some((d) => d.code === "view-source-not-a-relation"),
-    "the column algebra a view implies has no meaning over a value tree");
+  assert.equal(viewSrc.diagnostics.length, 0);
+  assert.deepEqual(viewSrc.children[0].table.columns, ["t", "v"]);
+  assert.deepEqual(viewSrc.children[0].table.rows.map((r) => r.map((c) => c.text)), [["a", "1"]]);
+  // A value tree that is no record array still publishes no relation.
+  const treeDoc = (p) => (p === "b.geml" ? '=== data {#cfg}\n{"a": 1}\n===\n' : null);
+  const viewTree = parse('=== view {#v src=b.geml#cfg}\n===\n', { resolveDoc: treeDoc });
+  assert.ok(errs(viewTree).some((d) => d.code === "view-source-not-a-relation"),
+    "the column algebra a view implies has no meaning over a tree that is no record array");
 });
 
 test("duplicate data ids: the first definition wins for chart binding (matching tables)", () => {
@@ -407,6 +414,194 @@ test("schema= may name another document, with or without a fragment (§3.2)", ()
     assert.deepEqual(d.diagnostics.map((x) => x.code), ["unchecked-cross-document-reference"],
       `schema=${s} is a cross-doc reference, checked when a resolver exists`);
   }
+});
+
+// ── csv / tsv (§3.2), and a record array as a relation (§6.1) ───────────────
+
+test("csv: a duplicate header and each row of another width are data-parse, each on its own line", () => {
+  const dup = parse('# T\n\n=== data {#d format=csv}\na,b,a\n1,2,3\n===\n');
+  assert.deepEqual(errs(dup).map((d) => [d.code, d.line]), [["data-parse", 4]]);
+  assert.match(errs(dup)[0].message, /names the column "a" twice/);
+  assert.equal(dup.children.find((b) => b.type === "data").value, undefined);
+
+  const ragged = parse('=== data {#d format=csv}\na,b\n1\n\n1,2\n1,2,3\n===\n');
+  assert.deepEqual(errs(ragged).map((d) => [d.code, d.line]), [["data-parse", 3], ["data-parse", 6]]);
+  assert.match(errs(ragged)[1].message, /row 3 has 3 cells for a header of 2/);
+});
+
+test("csv: a header cell is an own key whatever it spells — `__proto__` replaces no prototype", () => {
+  const doc = parse('=== data {#d format=csv}\n__proto__,toString\nx,y\n===\n');
+  assert.equal(doc.diagnostics.length, 0);
+  const [record] = doc.children[0].value;
+  assert.equal(Object.getPrototypeOf(record), Object.prototype);
+  assert.deepEqual(Object.keys(record), ["__proto__", "toString"]);
+  assert.equal(Object.getOwnPropertyDescriptor(record, "__proto__").value, "x");
+});
+
+test("csv: a chart reads a csv data block, and a number written as a string in any format", () => {
+  const csv = parse('=== data {#d format=csv}\nm, n\na, 12\nb, 7.5\n===\n\n=== diagram {#c format=geml-chart data=#d type=bar x=m y=n}\n===\n');
+  assert.equal(csv.diagnostics.length, 0);
+  assert.deepEqual(csv.children[1].chart.dataset.numbers, { n: [12, 7.5] });
+
+  const json = parse('=== data {#d format=jsonl}\n{"m":"a","n":"12"}\n{"m":"b","n":7.5}\n===\n\n=== diagram {#c format=geml-chart data=#d type=bar x=m y=n}\n===\n');
+  assert.equal(json.diagnostics.length, 0);
+  assert.deepEqual(json.children[1].chart.dataset.numbers, { n: [12, 7.5] });
+
+  // A string that spells no number is still what it was: not a value to plot.
+  const word = parse('=== data {#d format=csv}\nm, n\na, twelve\n===\n\n=== diagram {format=geml-chart data=#d type=bar x=m y=n}\n===\n');
+  assert.deepEqual(errs(word).map((d) => d.code), ["chart-non-numeric-value"]);
+});
+
+test("a record array past table-cells is refused before a cell is built — for a chart and for a view", () => {
+  // 1001 records of one distinct key each: 1001 × 1001 cells from a few kilobytes.
+  const lines = Array.from({ length: 1001 }, (_, i) => `{"k${i}":1}`).join("\n");
+  const src = `=== data {#d format=jsonl}\n${lines}\n===\n\n`;
+  const t0 = Date.now();
+  const chart = parse(`${src}=== diagram {format=geml-chart data=#d type=bar x=k0 y=k1}\n===\n`);
+  assert.deepEqual(errs(chart).map((d) => d.code), ["table-too-large"]);
+  const view = parse(`${src}=== view {#v src=#d}\n===\n`);
+  assert.deepEqual(errs(view).map((d) => d.code), ["table-too-large"]);
+  assert.equal(view.children[1].table.rows.length, 0);
+  assert.equal(view.children[1].table.columns.length, 1001);
+  assert.ok(Date.now() - t0 < 5000, "neither builds the million cells it refuses");
+});
+
+test("a column a record lacks is empty for a chart's projection too, never an inherited member", () => {
+  const doc = parse('=== data {#d}\n[{"x":"a","y":1},{"x":"b","y":2,"constructor":3}]\n===\n\n=== diagram {format=geml-chart data=#d type=bar x=x y=constructor}\n===\n');
+  assert.ok(errs(doc).some((d) => d.code === "chart-data-not-records" && /`constructor` is missing or non-scalar in record 1/.test(d.message)));
+});
+
+test("csv: a src= file is read by its extension; the page and the Markdown show it as delimited text", () => {
+  const files = { "rows.csv": "Segment, 2024, 2023\nCloud, 5, 4\nEdge, 7, 9\n" };
+  const opts = { resolveDoc: (p) => files[p] ?? null, docExists: (p) => p in files };
+  const doc = parse("=== data {#d src=rows.csv#L1-2}\n===\n\n=== data {#e src=rows.csv format=csv}\n===\n", opts);
+  assert.equal(doc.diagnostics.length, 0);
+  assert.deepEqual(doc.children[0].value, [{ Segment: "Cloud", 2024: "5", 2023: "4" }]);
+  const html = renderHtml(doc);
+  // The header's order, not the order a JS object lists index-like keys in.
+  assert.match(html, /<pre class="data-src" data-format="csv">Segment,2024,2023\nCloud,5,4<\/pre>/);
+  assert.match(gemlToMd(doc).md, /```csv\nSegment,2024,2023\nCloud,5,4\nEdge,7,9\n```/);
+});
+
+test("csv: a body is byte-preserved by a reformat, as every format but json and jsonl is", () => {
+  const src = '=== data {#d format="csv"}\n a ,  b\n\n1,   2\n===\n';
+  assert.equal(serialize(parse(src)), src);
+});
+
+test("csv and tsv are registry names: a run-supplied reader may claim neither name nor extension", () => {
+  const read = () => ({ value: 1 });
+  assert.match(readerProblems([{ format: "csv", extensions: [".x"], read }]).join("\n"), /`csv` takes a name the data format registry defines/);
+  assert.match(readerProblems([{ format: "mine", extensions: [".tsv"], read }]).join("\n"), /`\.tsv`, which a built-in format reads/);
+});
+
+test("delimited text has one reader: a table and a data block take the same cells from the same bytes", () => {
+  // Blank lines, padding, a quoted comma, a trailing delimiter: whatever a
+  // table's data body reads, a data block reads cell for cell.
+  for (const [fmt, body] of [["csv", ' id , note \n\n a, "x, y \n b,\n'], ["tsv", "id\tnote\n a \tx, y\n\nb\t\n"]]) {
+    const grid = readDelimited(body.split("\n"), naturalDelimiter(fmt), true);
+    const table = parse(`=== table {#t format=${fmt}}\n${body}===\n`).children[0].table;
+    assert.deepEqual(table.columns, grid.columns, fmt);
+    assert.deepEqual(table.rows.map((r) => r.map((c) => c.text)), grid.cells.map((r) => [...r, ...Array(grid.columns.length).fill("")].slice(0, grid.columns.length)), fmt);
+    const data = parse(`=== data {#d format=${fmt}}\n${body}===\n`).children[0];
+    const rows = grid.cells.filter((r) => r.length === grid.columns.length);
+    if (rows.length === grid.cells.length) assert.deepEqual(data.value.map((r) => grid.columns.map((c) => r[c])), rows, fmt);
+    else assert.equal(data.value, undefined, `${fmt}: a row of another width is no value, where the table pads it`);
+  }
+  assert.equal(naturalDelimiter("csv"), ",");
+  assert.equal(naturalDelimiter("tsv"), "\t");
+  assert.deepEqual([delimitedFormatOf("a.TSV"), delimitedFormatOf("a.csv"), delimitedFormatOf("a.txt"), delimitedFormatOf("a")], ["tsv", "csv", "csv", "csv"]);
+  // The reader's two shapes: a header row, or spreadsheet letters as wide as the widest row.
+  assert.deepEqual(readDelimited(["a,b", "1,2"], ",", true), { columns: ["a", "b"], align: [], header: true, cells: [["1", "2"]], lines: [1], headerLine: 0 });
+  assert.deepEqual(readDelimited(["", "1,2,3", "4"], ",", false), { columns: ["A", "B", "C"], align: [], header: false, cells: [["1", "2", "3"], ["4"]], lines: [1, 2] });
+  assert.deepEqual(readDelimited([" ", ""], ",", true), { columns: [], align: [], header: false, cells: [], lines: [] });
+});
+
+test("delimitedRecords: records or every fault, on the body line each stands on", () => {
+  assert.deepEqual(delimitedRecords(["k,v", "", "a,1"], "csv"), { records: [{ k: "a", v: "1" }] });
+  assert.deepEqual(delimitedRecords([], "tsv"), { records: [] });
+  assert.deepEqual(delimitedRecords(["k\tv"], "tsv"), { records: [] });
+  const bad = delimitedRecords(["", "k,k,k", "1,2,3", "1", "", "1,2"], "csv");
+  assert.deepEqual(bad.faults.map((f) => f.line), [1, 3, 5]);
+  assert.match(bad.faults[0].message, /names the column "k" twice/);
+  assert.match(bad.faults[1].message, /row 2 has 1 cell for a header of 3/);
+  assert.match(bad.faults[2].message, /row 3 has 2 cells for a header of 3/);
+});
+
+test("delimitedLines writes a csv value back, and says what is not one", () => {
+  assert.deepEqual(delimitedLines([{ a: "1", b: "x" }, { a: "2", b: "" }], "csv"), ["a,b", "1,x", "2,"]);
+  assert.deepEqual(delimitedLines([{ a: "1", b: "x" }], "tsv"), ["a\tb", "1\tx"]);
+  // A record that lacks a key of the first one's has an empty field there.
+  assert.deepEqual(delimitedLines([{ a: "1", b: "x" }, { a: "2" }], "csv"), ["a,b", "1,x", "2,"]);
+  assert.deepEqual(delimitedLines([], "csv"), []);
+  for (const not of [{ a: 1 }, "text", null, [1, 2], [null], [["a"]]]) assert.equal(delimitedLines(not, "csv"), null, JSON.stringify(not));
+});
+
+test("a record's keys are read in written order through escapes and nesting", () => {
+  // A key with an escaped quote, a string value holding `{`, `"` and `:`, and
+  // a nested map whose own index-like keys are not the record's.
+  const src = '=== data {#d}\n[{"a\\"b": "{\\"9\\": 1}", "10": {"0": 1, "x": [{"7": 1}]}, "9": 3}, {"9": 4, "1": 5}]\n===\n\n=== view {#v src=#d}\n===\n';
+  const doc = parse(src);
+  assert.equal(doc.diagnostics.length, 0);
+  assert.deepEqual(doc.children[1].table.columns, ['a"b', "10", "9", "1"]);
+  assert.deepEqual(doc.children[1].table.rows.map((r) => r.map((c) => c.text)), [['{"9": 1}', '{"0":1,"x":[{"7":1}]}', "3", ""], ["", "", "4", "5"]]);
+  assert.deepEqual(memberNames('{"z": {"a": 1}, "0": [{"b": 2}]}', 0), [["z", "0"]]);
+  assert.deepEqual(memberNames('[{"z": 1}, 2, [{"q": 1}], {"0": {"k": 1}}]', 1), [["z"], ["0"]]);
+  assert.deepEqual(memberNames("[1, 2]", 1), []);
+  // yaml records keep their written order too.
+  const y = parse("=== data {#d format=yaml}\n- name: a\n  2024: 5\n  2023: 4\n===\n\n=== view {#v src=#d}\n===\n");
+  assert.deepEqual(y.children[1].table.columns, ["name", "2024", "2023"]);
+  // Only a map that holds an index-like key needs its order noted.
+  const plain = { b: 1, a: 2 };
+  noteKeys(plain, ["b", "a"]);
+  assert.deepEqual(writtenKeys(plain), ["b", "a"]);
+  assert.equal(isIndexKey("2024") && isIndexKey("0") && !isIndexKey("007") && !isIndexKey("1e3") && !isIndexKey(""), true);
+  assert.equal(sortedJson({ b: [1, { z: null, a: "x" }], a: true }), '{"a":true,"b":[1,{"a":"x","z":null}]}');
+});
+
+test("a view over a data block in another document: a relation, a deferral, or no relation", () => {
+  const files = {
+    "ok.geml": '=== data {#d format=csv}\nk, n\na, 1\n===\n',
+    "bad.geml": '=== data {#d}\n{not json\n===\n',
+    "raw.geml": '=== data {#d format=toml}\na = 1\n===\n',
+    "wide.geml": `=== data {#d format=jsonl}\n${Array.from({ length: 1001 }, (_, i) => `{"k${i}":1}`).join("\n")}\n===\n`,
+  };
+  const resolveDoc = (p) => files[p] ?? null;
+  const view = (doc) => parse(`=== view {#v src=${doc}#d}\n===\n`, { resolveDoc });
+  assert.deepEqual(view("ok.geml").children[0].table.rows.map((r) => r.map((c) => c.text)), [["a", "1"]]);
+  assert.deepEqual(errs(view("bad.geml")).map((d) => d.code), ["view-source-not-a-relation"]);
+  const raw = view("raw.geml");
+  assert.equal(raw.diagnostics.length, 0);
+  assert.equal(raw.children[0].table, undefined, "no value tree there: the view defers here");
+  assert.deepEqual(errs(view("wide.geml")).map((d) => d.code), ["view-source-not-a-relation"]);
+});
+
+test("a chart over a record array: another document's, an unknown type, a missing one", () => {
+  const resolveDoc = (p) => (p === "b.geml" ? '=== data {#m}\n{"a": 1}\n===\n\n=== data {#r format=csv}\nx, y\na, 2\n===\n' : null);
+  const chart = (attrs) => parse(`=== diagram {format=geml-chart ${attrs}}\n===\n`, { resolveDoc });
+  assert.deepEqual(errs(chart("data=b.geml#m type=bar x=x y=y")).map((d) => d.code), ["chart-data-not-records"]);
+  assert.equal(chart("data=b.geml#r type=bar x=x y=y").diagnostics.length, 0);
+  // No type, or one the chart does not know: x and y are what is checked, and the chart says the rest.
+  assert.ok(errs(chart("data=b.geml#r x=x y=y")).every((d) => d.code !== "chart-data-not-records"));
+  assert.ok(errs(chart("data=b.geml#r type=radar x=x y=nope")).some((d) => d.code === "chart-data-not-records"));
+});
+
+test("the page shows a csv or tsv data block as delimited text, whatever its source", () => {
+  const files = { "rows.tsv": "k\tn\na\t1\n", "head.csv": "k, n\n" };
+  const opts = { resolveDoc: (p) => files[p] ?? null, docExists: (p) => p in files };
+  const doc = parse('=== data {#t src=rows.tsv}\n===\n\n=== data {#h src=head.csv}\n===\n\n=== data {#i format=csv}\nk, n\na, 1\n===\n\n=== data {#r src="https://example.com/feed"}\n===\n', opts);
+  assert.equal(doc.diagnostics.length, 0);
+  const html = renderHtml(doc);
+  assert.match(html, /<figure id="t"><pre class="data-src" data-format="tsv">k\tn\na\t1<\/pre>/);
+  assert.match(html, /<figure id="h"><pre class="data-src" data-format="csv"><\/pre>/, "a file with only a header has no record to show");
+  assert.match(html, /<figure id="i"><pre class="data-src" data-format="csv">k, n\na, 1<\/pre>/, "an inline body is shown as written");
+  assert.match(html, /<figure id="r"><p class="table-note">external data/);
+  const { md } = gemlToMd(doc);
+  assert.match(md, /```json\n\[\n  \{\n    "k": "a"/, "with no format= written, the Markdown export names the value's own serialization");
+  const declared = parse("=== data {#t src=rows.tsv format=tsv}\n===\n\n=== data {#h src=head.csv format=csv}\n===\n", opts);
+  assert.match(gemlToMd(declared).md, /```tsv\nk\tn\na\t1\n```[\s\S]*```csv\n```/);
+  // The other line-shaped format beside them: a jsonl file goes back one compact value per line.
+  const log = parse("=== data {#l src=log.jsonl format=jsonl}\n===\n", { resolveDoc: (p) => (p === "log.jsonl" ? '{"a": 1}\n{"a": 2}\n' : null) });
+  assert.match(gemlToMd(log).md, /```jsonl\n\{"a":1\}\n\{"a":2\}\n```/);
 });
 
 console.log(`\n${passed} test(s) passed.`);

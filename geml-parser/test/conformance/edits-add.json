@@ -310,5 +310,17 @@
         "data-parse:error"
       ]
     }
+  },
+  {
+    "name": "folded head: an element beside one in the body",
+    "geml": "=== data {#d \\\nformat=json}\n[1, 2]\n===\n",
+    "op": {
+      "verb": "add",
+      "before": "#d[0]",
+      "content": "7"
+    },
+    "want": {
+      "text": "=== data {#d \\\nformat=json}\n[7, 1, 2]\n===\n"
+    }
   }
 ]

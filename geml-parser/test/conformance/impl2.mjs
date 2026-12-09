@@ -64,6 +64,30 @@ function readBracket(s, i) {
   }
   return null;
 }
+// §5.2: a reference's target, read from s[i] just past `[[`. It is on one
+// line; its brackets nest; and the quoted string that opens a coordinate step
+// (`["…"]`) runs to its closing quote whatever it holds. Returns the target
+// and the index past the `]]` that closes it, or null when none does.
+function readTarget(s, i) {
+  let depth = 0;
+  for (let j = i; j < s.length; j++) {
+    const c = s[j];
+    if (c === "\n") return null;
+    if (c === "[") {
+      depth++;
+      if (s[j + 1] === '"') {
+        let k = j + 2;
+        while (k < s.length && s[k] !== '"') k += s[k] === "\\" ? 2 : 1;
+        if (k >= s.length) return null;
+        j = k;
+      }
+    } else if (c === "]") {
+      if (depth === 0) return s[j + 1] === "]" ? { content: s.slice(i, j), end: j + 2 } : null;
+      depth--;
+    }
+  }
+  return null;
+}
 // §5.3(3): a destination balances its parentheses on one line, a `\\` and the
 // character after it not counting.
 function readParen(s, i) {
@@ -137,7 +161,7 @@ function classify(dest) {
 // defined on source characters, so a delimiter run bordering an atom is judged
 // against the atom's edge (`[` opens a link, `)` closes it, a hard break ends in
 // the `\n` it consumed).
-function atoms(s) {
+function atoms(s, inLink = false, lineEnd = false) {
   const out = [];
   let buf = "";
   const flush = () => { if (buf) { out.push(buf); buf = ""; } };
@@ -145,10 +169,17 @@ function atoms(s) {
   let i = 0;
   while (i < s.length) {
     const c = s[i];
+    // §4: a value `{{key}}` was replaced by — text, flanked by the braces that were written.
+    if (c === "\u0000") {
+      const m = /^\u0000(\d+)\u0000/.exec(s.slice(i, i + 24));
+      if (m && VALUES[Number(m[1])] !== undefined) { flush(); out.push({ node: { type: "text", value: VALUES[Number(m[1])] }, first: "{", last: "}" }); i += m[0].length; continue; }
+    }
     if (c === "\\") {
       const nx = s[i + 1];
-      if (nx === undefined || nx === "\n") { const end = i + (nx === undefined ? 1 : 2); atom({ type: "break" }, i, end); i = end; continue; }
-      if (ASCII_PUNCT.test(nx)) { atom({ type: "text", value: nx }, i, i + 2); i += 2; continue; }
+      // §5.1: a `\` that ends a line of prose is a hard break, the last line of
+      // a paragraph or a list item included; the end of any other text is no line end.
+      if (nx === "\n" || (nx === undefined && lineEnd)) { const end = i + (nx === undefined ? 1 : 2); atom({ type: "break" }, i, end); i = end; continue; }
+      if (nx !== undefined && ASCII_PUNCT.test(nx)) { atom({ type: "text", value: nx }, i, i + 2); i += 2; continue; }
       buf += c; i++; continue;
     }
     if (c === "`") {
@@ -166,14 +197,14 @@ function atoms(s) {
     // §5.3: inline projection is tried before the image atom, so `![[#x]]` is a
     // projection and a `(…)` run after it stays literal text.
     if (c === "!" && s[i + 1] === "[" && s[i + 2] === "[") {
-      const inner = readBracket(s, i + 2);
-      if (inner && s[inner.end] === "]") {
-        const d = classify(inner.content.trim());
+      const inner = readTarget(s, i + 3);
+      if (inner) {
+        const d = classify(valuesIn(inner.content).trim());
         if (d.anchor) {
           const node = { type: "project", anchor: d.anchor };
           if (d.doc) node.doc = d.doc;
-          atom(node, i, inner.end + 1);
-          i = inner.end + 1;
+          atom(node, i, inner.end);
+          i = inner.end;
           continue;
         }
       }
@@ -185,29 +216,34 @@ function atoms(s) {
         // §9: an unsafe media scheme loses the src, keeping the alt — the same
         // rule links follow, with data:image additionally allowed (inline, no
         // network, nothing executable).
-        const raw = par.content.trim();
+        const raw = valuesIn(par.content).trim();
         const end = skipAttrs(s, par.end);
         atom({ type: "image", src: isSafeMedia(raw) ? raw : "" }, i, end);
         i = end; continue;
       }
     }
-    if (c === "[" && s[i + 1] === "[") {
-      const inner = readBracket(s, i + 1);
-      if (inner && s[inner.end] === "]") {
-        const d = classify(inner.content.trim());
-        if (d.anchor) { const node = { type: "autoref", anchor: d.anchor }; if (d.doc) node.doc = d.doc; atom(node, i, inner.end + 1); i = inner.end + 1; continue; }
+    // §5.3(3): in a link's text an auto-ref and a link are literal text.
+    if (c === "[" && s[i + 1] === "[" && !inLink) {
+      const inner = readTarget(s, i + 2);
+      if (inner) {
+        const d = classify(valuesIn(inner.content).trim());
+        if (d.anchor) { const node = { type: "autoref", anchor: d.anchor }; if (d.doc) node.doc = d.doc; atom(node, i, inner.end); i = inner.end; continue; }
       }
     }
+    // §5.2: a footnote's id runs from `[^` to the first `]` on the line, and is
+    // whatever stands there, trimmed; with nothing there, `[^` is text.
     if (c === "[" && s[i + 1] === "^") {
-      const br = readBracket(s, i);
-      if (br && br.content.startsWith("^")) { atom({ type: "footnote", ref: br.content.slice(1).trim() }, i, br.end); i = br.end; continue; }
+      let j = i + 2;
+      while (j < s.length && s[j] !== "]" && s[j] !== "\n") j++;
+      const ref = s[j] === "]" ? valuesIn(s.slice(i + 2, j)).trim() : "";
+      if (ref !== "") { atom({ type: "footnote", ref }, i, j + 1); i = j + 1; continue; }
     }
-    if (c === "[") {
+    if (c === "[" && !inLink) {
       const lab = readLabel(s, i);
       const par = lab ? readParen(s, lab.end) : null;
       if (lab && par) {
-        const d = classify(par.content);
-        const node = { type: "link", children: inline(lab.content) };
+        const d = classify(valuesIn(par.content));
+        const node = { type: "link", children: inline(lab.content, true) };
         if (d.href) node.href = d.href;
         if (d.doc) node.doc = d.doc;
         if (d.anchor) node.anchor = d.anchor;
@@ -309,8 +345,8 @@ function build(head) {
   return out;
 }
 
-function inline(s) {
-  return emphasis(atoms(s));
+function inline(s, inLink = false, lineEnd = false) {
+  return emphasis(atoms(s, inLink, lineEnd));
 }
 
 // ---------------------------------------------------------------------------
@@ -325,6 +361,25 @@ export const DATA_DEPTH = 200;
 // surrogate, a number must have a finite binary64 value, and no array or object
 // sits inside DATA_DEPTH others. Read by a parser of its own, not JSON.parse,
 // which keeps the last of two equal names without a word.
+// §3.2 `csv` / `tsv`: a table's data form (§6) with nothing to set. Every
+// non-blank line is a row, split on the delimiter and on nothing else, each
+// cell trimmed of White_Space; the first row is the header, and each later
+// row is a map from the header's cells to its own — strings, all of them. A
+// header naming a column twice, or a row of another width, is no value.
+function readDelimited(body, sep) {
+  const trim = (t) => t.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  const rows = body.filter((l) => trim(l) !== "").map((l) => l.split(sep).map(trim));
+  if (rows.length === 0) return [];
+  const [header, ...rest] = rows;
+  if (new Set(header).size !== header.length) throw new Error("the header names a column twice");
+  return rest.map((cells) => {
+    if (cells.length !== header.length) throw new Error("a row is not as wide as the header");
+    const record = {};
+    header.forEach((k, c) => Object.defineProperty(record, k, { value: cells[c], enumerable: true, writable: true, configurable: true }));
+    return record;
+  });
+}
+
 function readIJson(text) {
   let i = 0;
   let depth = 0;
@@ -451,7 +506,8 @@ function collectMeta(lines) {
           const q = /^"(.*)"$/.exec(v);
           const key = ls[k].slice(0, eq).trim();
           // §4: across meta blocks the FIRST definition of a key wins.
-          if (!meta.has(key)) meta.set(key, q ? q[1] : v);
+          // §3.1: inside a quoted string `\"` and `\\` are the two escapes.
+          if (!meta.has(key)) meta.set(key, q ? q[1].replace(/\\(["\\])/g, "$1") : v);
         }
       } else if (FLOW_TYPES.has(f[2]) && depth < 256) {
         walk(ls.slice(i + 1, j), depth + 1);
@@ -467,6 +523,13 @@ function collectMeta(lines) {
 // honors the §5.3(1) verbatim atoms — a reference inside a code span or
 // inline math is untouched, and an escaped `\{{key}}` stays literal. An
 // unknown key is kept as literal text (diagnostics are out of scope here).
+// §4: a substituted value is never rescanned. So the value is kept out of the
+// text the inline reader scans: where it goes stands U+0000, the value's number
+// in VALUES, U+0000 (§0.5 leaves no U+0000 in a document). The reader makes a
+// text atom of it, and what is cut out of the text — a destination, a target,
+// an id — is put back together with `valuesIn`.
+let VALUES = [];
+const valuesIn = (s) => (s.includes("\u0000") ? s.replace(/\u0000(\d+)\u0000/g, (m, n) => VALUES[Number(n)] ?? m) : s);
 function interp(s, meta) {
   if (!s.includes("{{")) return s;
   let out = "";
@@ -488,7 +551,7 @@ function interp(s, meta) {
     }
     if (c === "{" && s[i + 1] === "{") {
       const m = /^\{\{\s*([\p{L}\p{M}\p{N}_-]+)\s*\}\}/u.exec(s.slice(i)); // the key is a NAME (§4)
-      if (m && meta.has(m[1])) { out += meta.get(m[1]); i += m[0].length; continue; }
+      if (m && meta.has(m[1])) { out += "\u0000" + (VALUES.push(String(meta.get(m[1]))) - 1) + "\u0000"; i += m[0].length; continue; }
     }
     out += c; i++;
   }
@@ -522,9 +585,10 @@ function makeItem(m, meta) {
   const nl = text.indexOf("\n");
   const first = nl === -1 ? text : text.slice(0, nl);
   const task = /^\[([ xX])\](?:[ \t]+(.*))?$/.exec(first);
-  const item = { text, inlines: [] };
-  if (task) { item.checked = task[1] !== " "; text = (task[2] ?? "") + (nl === -1 ? "" : text.slice(nl)); item.text = text; }
-  item.inlines = inline(text);
+  const item = { text: "", inlines: [] };
+  if (task) { item.checked = task[1] !== " "; text = (task[2] ?? "") + (nl === -1 ? "" : text.slice(nl)); }
+  item.text = valuesIn(text);
+  item.inlines = inline(text, false, true);
   return item;
 }
 
@@ -575,17 +639,62 @@ function readList(lines, i, indent, meta, outermost = false) {
 // §3.1: a MATCHED pair of ``` lines shields what lies between them — nothing in
 // there is a construct, the region stays flow text. Unmatched shields nothing,
 // and the pairing is per body (this function is called once per body).
-const TICKS = /^[ ]{0,3}`{3,}/;
+// The pair (§3.1): an OPENING line — indentation, a run of n >= 3 backticks,
+// then text that holds no backtick — and the first later line that is nothing
+// but a run of at least n backticks.
+function ticksOpen(line) {
+  const m = /^[ \t]*(`{3,})([^`]*)$/.exec(line);
+  return m ? m[1].length : 0;
+}
+function ticksClose(line, n) {
+  const t = line.replace(/^[ \t]+/, "").replace(/[ \t]+$/, "");
+  return t.length >= n && /^`+$/.test(t);
+}
 function shield(lines) {
   const out = new Set();
-  let open = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (!TICKS.test(lines[i])) continue;
-    if (open < 0) { open = i; continue; }
-    for (let j = open + 1; j < i; j++) out.add(j);
-    open = -1;
+  // The body is walked as the scan below walks it: a block that opens outside
+  // a pair is taken whole, so a ``` line inside it — a raw body is opaque, a
+  // flow body has a shield of its own — pairs with none outside.
+  for (let i = 0; i < lines.length; ) {
+    const n = ticksOpen(lines[i]);
+    if (n > 0) {
+      let k = i + 1;
+      while (k < lines.length && !ticksClose(lines[k], n)) k++;
+      if (k >= lines.length) { i++; continue; } // unmatched: shields nothing
+      for (let j = i + 1; j < k; j++) out.add(j);
+      i = k + 1;
+      continue;
+    }
+    const f = FENCE.exec(lines[i]);
+    if (f) {
+      const close = new RegExp(`^={${f[1].length}}[ \\t]*$`);
+      let j = i + 1;
+      while (j < lines.length && !close.test(lines[j])) j++;
+      i = j < lines.length ? j + 1 : j;
+      continue;
+    }
+    i++;
   }
   return out;
+}
+
+// §4: a fence or heading line that ends with `\` goes on with the next one.
+// The backslash, the newline and the white space on either side of them
+// become one space; the fold repeats while the line it took in ends with `\`
+// too, and a line that ends with one and has none after it folds with nothing.
+function fold(lines, i) {
+  const first = lines[i];
+  if (!(first.endsWith("\\") && (first.startsWith("#") || first.startsWith("===")))) return { line: first, used: 1 };
+  let line = first.slice(0, -1).trimEnd();
+  let used = 1;
+  while (i + used < lines.length) {
+    const next = lines[i + used].trim();
+    used++;
+    if (next.endsWith("\\")) { line += " " + next.slice(0, -1).trimEnd(); continue; }
+    line += " " + next;
+    break;
+  }
+  return { line, used };
 }
 
 function blocks(lines, meta) {
@@ -595,8 +704,9 @@ function blocks(lines, meta) {
   while (i < lines.length) {
     const line = lines[i];
     if (line.trim() === "") { i++; continue; }
-    const h = hid.has(i) ? null : HEADING.exec(line);
-    if (h) { const t = interp(h[2], meta); out.push({ kind: "heading", level: h[1].length, text: t, inlines: inline(t) }); i++; continue; }
+    const folded = fold(lines, i);
+    const h = hid.has(i) ? null : HEADING.exec(folded.line);
+    if (h) { const t = interp(h[2], meta); out.push({ kind: "heading", level: h[1].length, text: valuesIn(t), inlines: inline(t) }); i += folded.used; continue; }
     const f = hid.has(i) ? null : FENCE.exec(line);
     if (f) {
       const len = f[1].length;
@@ -622,8 +732,9 @@ function blocks(lines, meta) {
       }
       const blk = { kind: "block", type: f[2], attrs };
       // GEP-0005: a `data` block's meaning is its parsed value — the projection
-      // shows it, so this implementation must run the format engine too. Only
-      // the two core formats exist; anything else (yaml/toml/unknown) keeps the
+      // shows it, so this implementation must run the format engine too. The
+      // formats every processor reads alike are the ones read here — json,
+      // jsonl, csv and tsv (§3.2); anything else (yaml/toml/unknown) keeps the
       // body unparsed, and a body the engine rejects simply carries no value
       // (diagnostics are not part of the projection).
       if (f[2] === "data") {
@@ -633,6 +744,7 @@ function blocks(lines, meta) {
         try {
           if (format === "json") blk.value = readIJson(body.join("\n"));
           else if (format === "jsonl") blk.value = body.filter((l) => l.trim() !== "").map(readIJson);
+          else if (format === "csv" || format === "tsv") blk.value = readDelimited(body, format === "tsv" ? "\t" : ",");
         } catch { /* no value */ }
       }
       out.push(blk);
@@ -654,7 +766,7 @@ function blocks(lines, meta) {
       para.push(lines[i]); i++;
     }
     const text = interp(para.join("\n"), meta);
-    out.push({ kind: "paragraph", text, inlines: inline(text) });
+    out.push({ kind: "paragraph", text: valuesIn(text), inlines: inline(text, false, true) });
   }
   return out;
 }
@@ -662,6 +774,7 @@ function blocks(lines, meta) {
 export function parse2(src) {
   // §0.5, after decoding: one leading U+FEFF goes, every line ending becomes
   // U+000A, and U+0000 becomes U+FFFD — in that order.
+  VALUES = [];
   const normalized = src.replace(/^﻿/, "").replace(/\r\n?/g, "\n").replace(/\u0000/g, "�");
   const lines = normalized.split("\n");
   return { kind: "document", children: blocks(lines, collectMeta(lines)) };

@@ -875,5 +875,73 @@
     "want": {
       "refused": "no-such-unit"
     }
+  },
+  {
+    "name": "coordinate: a row of a tsv body that `delim=` re-splits is printed on that delimiter",
+    "geml": "=== table {#t format=tsv delim=\";\"}\nk; v\na; 1\n===\n",
+    "op": {
+      "verb": "get",
+      "address": "#t[1]"
+    },
+    "want": {
+      "output": "a; 1\n"
+    }
+  },
+  {
+    "name": "coordinate: a row split on a delimiter outside the Basic Multilingual Plane is printed on it",
+    "geml": "=== table {#t format=csv delim=\"😀\"}\nk😀 v\na😀 1\n===\n",
+    "op": {
+      "verb": "get",
+      "address": "#t[1]"
+    },
+    "want": {
+      "output": "a😀 1\n"
+    }
+  },
+  {
+    "name": "coordinate: a cell of a body split on a digit",
+    "geml": "=== table {#t format=csv delim=0}\nk0 v\na0 b\n===\n",
+    "op": {
+      "verb": "get",
+      "address": "#t[1][\"v\"]"
+    },
+    "want": {
+      "output": "b\n"
+    }
+  },
+  {
+    "name": "folded head: a cell of the body",
+    "geml": "=== table {#t format=csv \\\nheader=1}\nA,B\n1,2\n3,4\n===\n",
+    "op": {
+      "verb": "get",
+      "address": "#t[1][\"A\"]"
+    },
+    "want": {
+      "output": "1\n"
+    }
+  },
+  {
+    "name": "folded head: the head is every line of it",
+    "geml": "=== note {#a \\\n.x}\nold\n===\n\nafter\n",
+    "op": {
+      "verb": "get",
+      "address": "#a",
+      "part": "head"
+    },
+    "want": {
+      "output": "=== note {#a \\\n.x}\n"
+    }
+  },
+  {
+    "name": "folded head: the body starts after the whole head",
+    "geml": "=== note {#a \\\n.x}\nold\n===\n\nafter\n",
+    "op": {
+      "verb": "get",
+      "address": "#a",
+      "part": "body"
+    },
+    "want": {
+      "output": "old\n"
+    }
   }
 ]

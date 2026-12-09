@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { strict as assert } from "node:assert";
 import { parse } from "../dist/geml.js";
 import { parseSelector, parseCoordPath } from "../dist/selector.js";
+import { tableDelimiter } from "../dist/table.js";
 import { inlineProjection, planCoordWrite, projectCoord } from "../dist/coord.js";
 
 let passed = 0;
@@ -770,6 +771,43 @@ test("a custom delimiter is honoured on a read and on a write", () => {
   assert.equal(bad.code, 1);
   assert.match(bad.err, /contains `;`, the delimiter/);
   assert.equal(readFileSync(g, "utf8"), doc);
+});
+
+test("the delimiter a cell is written on is the one the body is read on, whatever spells it", () => {
+  // One function decides it (table.ts `tableDelimiter`); the reader and the
+  // writer both call it, so each of these reads and writes on the same character.
+  const cases = [
+    ['format=tsv delim=";"', "k; v\na; 1", "a; 1", "a; 2", ";"],          // delim= re-splits a tsv body too
+    ['format=csv delim="😀"', "k😀 v\na😀 1", "a😀 1", "a😀 2", "😀"],   // one character is one code point
+    ["format=csv delim=0", "k0 v\na0 1", "a0 1", "a0 2", "0"],            // a number is the character it spells
+    ["format=tsv", "k\tv\na\t1", "a\t1", "a\t2", "\t"],                 // a tab stands alone
+    ['format=csv delim="ab"', "k, v\na, 1", "a, 1", "a, 2", ","],         // not one character: the format's own
+    ['format=tsv delim=""', "k\tv\na\t1", "a\t1", "a\t2", "\t"],
+  ];
+  for (const [attrs, body, row, written, d] of cases) {
+    const b = block(`=== table {#t ${attrs}}\n${body}\n===\n`);
+    assert.deepEqual(b.table.rows.map((r) => r.map((c) => c.text)), [["a", "1"]], `${attrs}: read`);
+    assert.equal(projectCoord(b, parseCoordPath("[1]")).text, row, `${attrs}: a row is printed on it`);
+    const plan = planCoordWrite(b, parseCoordPath('[1]["v"]'), "2", body.split("\n"));
+    assert.equal(plan.ok && plan.body[1], written, `${attrs}: a cell is written on it`);
+    const refused = planCoordWrite(b, parseCoordPath('[1]["v"]'), `x${d}y`, body.split("\n"));
+    assert.equal(refused.ok, false, `${attrs}: a value holding it is refused`);
+    assert.match(refused.why, d === "\t" ? /contains a tab, the delimiter/ : /the delimiter this body splits on/);
+  }
+  // A row shorter than the header has no field to write for the missing column — counted on the same delimiter.
+  for (const [body, fields] of [["k; v; w\na", /row 1 has 1 field, so column 3/], ["k; v; w\na; 1", /row 1 has 2 fields, so column 3/]]) {
+    const short = block(`=== table {#t format=tsv delim=";"}\n${body}\n===\n`);
+    const plan = planCoordWrite(short, parseCoordPath('[1]["w"]'), "2", body.split("\n"));
+    assert.equal(plan.ok, false);
+    assert.match(plan.why, fields);
+  }
+  // The reader says a `delim=` that is not one character; the writer just uses what the reader used.
+  assert.deepEqual(parse('=== table {#t format=csv delim="ab"}\nk, v\n===\n').diagnostics.map((x) => x.code), ["bad-table-delimiter"]);
+  assert.equal(tableDelimiter("tsv", ";"), ";");
+  assert.equal(tableDelimiter("csv", undefined), ",");
+  const said = [];
+  assert.equal(tableDelimiter("tsv", "ab", said), "\t");
+  assert.match(said[0].message, /must be exactly one character \(for a tab use `format=tsv`\); split on a tab instead/);
 });
 
 test("a `format` that is not a string parses as a visual grid, as §6 says", () => {

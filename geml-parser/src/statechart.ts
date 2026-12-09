@@ -8,6 +8,8 @@
 // imports no node:* module — the viewer bundles it — and reads no file: a
 // caller resolves `data=` and the `#id` guards and hands the values in.
 import { type Value } from "./attrs.js";
+import { DATA_DEPTH } from "./bounds.js";
+import { iJsonFault, tooDeep } from "./ijson.js";
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
@@ -95,14 +97,25 @@ export interface StatechartInput {
   dataValue?: JsonValue | null;
   /** A `#id` or `doc.geml#id` guard reference → the named `data` block's value, or `undefined`. */
   resolveRef?: (ref: string) => JsonValue | undefined;
+  /** The block is read alone (the Markdown projection, §2.7): a guard that is a reference is not followed, and is no error here. */
+  leaveReferences?: boolean;
 }
 export interface StatechartResult { model: StatechartModel | null; diagnostics: StatechartDiagnostic[] }
 
 const NAME = /^[\p{L}\p{M}\p{N}_-]+$/u;
 const isObject = (v: unknown): v is JsonObject => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: Value | undefined): string | undefined => (v === undefined ? undefined : typeof v === "string" ? v : String(v));
-/** Profile §2.5: a `#id`, or `doc.geml#id`. */
-export const isReference = (s: string): boolean => s.startsWith("#") || /^[^#\s]+\.geml#./.test(s);
+/**
+ * Profile §2.5: a string starting with `#`, or of the form `doc.geml#id` — no
+ * white space in it, and its first `#` standing after a path that ends in
+ * `.geml` and before something. `x.geml#h and more` is a sentence.
+ */
+export const isReference = (s: string): boolean => {
+  if (s.startsWith("#")) return true;
+  if (/\p{White_Space}/u.test(s)) return false;
+  const hash = s.indexOf("#");
+  return hash >= 0 && hash + 1 < s.length && s.slice(0, hash).endsWith(".geml");
+};
 
 export function buildStatechart(input: StatechartInput): StatechartResult {
   const diagnostics: StatechartDiagnostic[] = [];
@@ -117,7 +130,17 @@ export function buildStatechart(input: StatechartInput): StatechartResult {
     if (!isObject(input.dataValue)) { report("statechart-body", `\`data=${str(input.attrs["data"])}\` does not name a \`data\` block whose value is an object`); return fail(); }
     def = input.dataValue;
   } else {
+    // Read as a `data` block's JSON body is (§3.2), depth bound included: the
+    // checks below walk a guard's schema by recursion, and a body nested a few
+    // thousand deep — 90 KB of `{"anyOf":[{},` — overflowed the stack in
+    // `check`, `--to html` and `--to md` alike. A definition in a `data` block
+    // (§2.8) and a guard a reference names arrive through that same bound.
+    if (tooDeep(input.body) >= 0) { report("statechart-body", `the body nests deeper than ${DATA_DEPTH} levels`); return fail(); }
     try { def = JSON.parse(input.body); } catch (e) { report("statechart-body", `the body is not JSON: ${(e as Error).message}`); return fail(); }
+    // …and its value domain: a member name written twice, half a surrogate
+    // pair, or a number past binary64 is no value a `data` block holds.
+    const fault = iJsonFault(input.body);
+    if (fault !== null) { report("statechart-body", `the body is not JSON a \`data\` block reads: ${fault.why}`); return fail(); }
     if (!isObject(def)) { report("statechart-body", "the body is not a JSON object"); return fail(); }
   }
   const root = def as JsonObject;
@@ -182,6 +205,7 @@ export function buildStatechart(input: StatechartInput): StatechartResult {
     report("statechart-transition", "`transitions` is missing or is not an array");
   } else {
     const perPair = new Map<string, number>();
+    const refSchemas = new Map<string, { problems: string[]; reads: string[]; undeclared: string[] }>();
     rawTransitions.forEach((t, index) => {
       if (!isObject(t)) { report("statechart-transition", `transition ${index + 1} is not an object`); return; }
       const from = t["from"];
@@ -201,6 +225,7 @@ export function buildStatechart(input: StatechartInput): StatechartResult {
       // the guard (§2.3)
       let guard: Guard | undefined;
       let reads: string[] = [];
+      let undeclared: string[] | undefined; // the reads that are not in `vars`, when already worked out
       const g = t["guard"];
       if (g !== undefined) {
         if (isObject(g)) {
@@ -208,21 +233,39 @@ export function buildStatechart(input: StatechartInput): StatechartResult {
           for (const p of problems) report("statechart-guard", `${name}: ${p}`);
           if (problems.length === 0) { guard = { kind: "schema", schema: g }; reads = readsOf(g); }
         } else if (typeof g === "string" && isReference(g)) {
+          // §2.5: a guard a reference names is checked once, and what is wrong
+          // with it is said for the first transition that names it. Checked
+          // and said for each, n transitions sharing one `#g` of n properties
+          // walked it n times — and a faulty one filled the report with n
+          // copies of each problem: 43 KB of chart gave a million diagnostics.
           const target = input.resolveRef?.(g);
-          if (target === undefined) { report("statechart-guard", `${name}: \`${g}\` does not resolve to a \`data\` block`); guard = { kind: "ref", ref: g, schema: null }; }
-          else if (!isObject(target)) { report("statechart-guard", `${name}: \`${g}\` is not a \`data\` block whose value is an object`); guard = { kind: "ref", ref: g, schema: null }; }
-          else {
-            const problems = schemaProblems(target, g);
-            for (const p of problems) report("statechart-guard", `${name}: ${p}`);
-            guard = { kind: "ref", ref: g, schema: problems.length === 0 ? target : null };
-            if (problems.length === 0) reads = readsOf(target);
+          let checked = refSchemas.get(g);
+          const first = checked === undefined;
+          if (checked === undefined) {
+            let problems: string[];
+            let read: string[] = [];
+            // §2.7: a projection of the one block follows no reference; the
+            // edge takes the reference's id, and `check` says whether it resolves.
+            if (input.leaveReferences === true) problems = [];
+            else if (target === undefined) problems = [`\`${g}\` does not resolve to a \`data\` block`];
+            else if (!isObject(target)) problems = [`\`${g}\` is not a \`data\` block whose value is an object`];
+            else {
+              problems = schemaProblems(target, g);
+              if (problems.length === 0) read = readsOf(target);
+            }
+            checked = { problems, reads: read, undeclared: read.filter((v) => !varNames.has(v)) };
+            refSchemas.set(g, checked);
           }
+          if (first) for (const p of checked.problems) report("statechart-guard", `${name}: ${p}`);
+          undeclared = first ? checked.undeclared : [];
+          guard = { kind: "ref", ref: g, schema: isObject(target) && checked.problems.length === 0 ? target : null };
+          reads = checked.reads;
         } else if (typeof g === "string") {
           guard = { kind: "text", text: g };
         } else {
           report("statechart-guard", `${name}: \`guard\` is neither an object nor a string`);
         }
-        if (varsKnown) for (const v of reads) if (!varNames.has(v)) report("statechart-guard", `${name}: the guard reads \`${v}\`, which is not in \`vars\``);
+        if (varsKnown) for (const v of undeclared ?? reads.filter((x) => !varNames.has(x))) report("statechart-guard", `${name}: the guard reads \`${v}\`, which is not in \`vars\``);
       }
 
       // the actions (§2.4)
@@ -426,15 +469,27 @@ const MERMAID_ID = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export function mermaidOf(model: StatechartModel): string {
   const alias = new Map<string, string>();
   const lines = ["stateDiagram-v2"];
-  model.states.forEach((s, i) => {
-    const id = MERMAID_ID.test(s.id) ? s.id : `s${i}`;
+  // An alias made for a state whose id Mermaid cannot write must be no other
+  // state's name: `s0` for the first state merged it with a state called `s0`,
+  // and the exported picture ran its start into its end.
+  const taken = new Set(model.states.map((s) => s.id).filter((id) => MERMAID_ID.test(id)));
+  // The number an alias is tried at only goes up, so the search is one pass
+  // over the states' own `sN` names however they are laid out.
+  let next = 0;
+  model.states.forEach((s) => {
+    let id = s.id;
+    if (!MERMAID_ID.test(id)) {
+      while (taken.has(id = `s${next}`)) next++;
+      taken.add(id);
+    }
     alias.set(s.id, id);
-    if (id !== s.id || s.title !== s.id) lines.push(`    state "${s.title.replace(/"/g, "'")}" as ${id}`);
+    // One line each: a line ending in a title would start a new Mermaid statement.
+    if (id !== s.id || s.title !== s.id) lines.push(`    state "${s.title.replace(/"/g, "'").replace(/[\r\n]+/g, " ")}" as ${id}`);
   });
   const name = (id: string): string => alias.get(id) ?? id;
   lines.push(`    [*] --> ${name(model.initial)}`);
   for (const t of model.transitions) {
-    const label = edgeLabel(t).replace(/[#:\n]/g, " ").trim();
+    const label = edgeLabel(t).replace(/[#:\r\n]/g, " ").trim();
     lines.push(`    ${name(t.from)} --> ${name(t.to)}${label === "" ? "" : ` : ${label}`}`);
   }
   for (const f of model.finals) lines.push(`    ${name(f)} --> [*]`);

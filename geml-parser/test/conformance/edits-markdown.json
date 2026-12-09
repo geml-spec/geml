@@ -802,5 +802,70 @@
     "file": "doc.md",
     "op": {"verb": "to", "to": "geml"},
     "want": {"output": "see \\{{第2版}} and \\{{Cafe\u0301}} here\n"}
+  },
+  {
+    "name": "check: in Markdown a double bracket that is no wikilink is text — an empty note name makes no reference to a document named by what follows",
+    "file": "w.md",
+    "geml": "# T\n\nSee [[|x#y]], ![[|x#y]], [[#|x#y]] and [[#T]].\n",
+    "op": {
+      "verb": "check"
+    },
+    "want": {
+      "diagnostics": []
+    }
+  },
+  {
+    "name": "check: a wikilink is on one line",
+    "file": "w.md",
+    "geml": "# T\n\nSee [[#T\n]] and [[#Nope\n]] and [[#T]].\n",
+    "op": {
+      "verb": "check"
+    },
+    "want": {
+      "diagnostics": []
+    }
+  },
+  {
+    "name": "check: a wikilink that names a GEML document keeps GEML's check with no fragment too — the document must be there",
+    "file": "notes.md",
+    "geml": "# T\n\nSee [[spec.geml]], ![[spec.geml]], [[spec.geml|the spec]] and [[gone.geml]].\n",
+    "files": {
+      "spec.geml": "# Spec {#spec}\n\ntext\n"
+    },
+    "op": {
+      "verb": "check"
+    },
+    "want": {
+      "diagnostics": [
+        "unresolvable-document:error"
+      ]
+    }
+  },
+  {
+    "name": "check: a wikilink to a GEML document with a fragment resolves the fragment in it, and one to a note that is no GEML document is Obsidian's to find",
+    "file": "notes.md",
+    "geml": "# T\n\nSee [[spec.geml#spec]], [[spec.geml#nope]] and [[Some Note]].\n",
+    "files": {
+      "spec.geml": "# Spec {#spec}\n\ntext\n"
+    },
+    "op": {
+      "verb": "check"
+    },
+    "want": {
+      "diagnostics": [
+        "unresolved-cross-document-reference:error"
+      ]
+    }
+  },
+  {
+    "name": "check: in Markdown a footnote reference is read as in GEML — up to the first `]` on its line — and GFM reports none",
+    "file": "notes.md",
+    "geml": "# T\n\nSee [^a b], [^1] and [^] here.\n\n[^1]: the note\n",
+    "op": {
+      "verb": "check"
+    },
+    "want": {
+      "diagnostics": []
+    }
   }
 ]

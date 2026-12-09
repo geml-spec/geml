@@ -103,7 +103,7 @@ GEML file is correct only when `geml check` reports **no error diagnostics**
    nothing for `geml get` to read or `geml set` to replace short of the file.
 5. **No raw HTML.** Notes → `=== note`, comments → `%%` lines, hidden content
    → `{hidden}`, addressable prose → `=== text`, verified data → `=== data`
-   (json/jsonl; `code` shows text, `data` IS data).
+   (json/jsonl/csv/yaml; `code` shows text, `data` IS data).
 
 ## Validate every time
 
@@ -162,7 +162,7 @@ geml get <skill-base>/references/authoring.geml '#tables'
 | `#typed-block` | block anatomy, attribute object, examples of every registered type |
 | `#tables` | pipe/CSV bodies of FACTS, `delim=`, printf display — and the `view` that derives over one: `compute=`, `summary=`, `where=`, `order=`, `limit=`, `select=`, `by=`/`aggregate=` |
 | `#charts` | `geml-chart` diagrams bound to a table via `data=#id` |
-| `#data` | the `data` block — value tree, `json`/`jsonl` formats, blind append, chart binding |
+| `#data` | the `data` block — value tree, `json`/`jsonl`/`csv`/`tsv`/`yaml` formats, blind append, feeding a view or a chart |
 | `#inline` | inline markup, links/refs/footnotes, task lists, media embeds |
 | `#hidden` | `%%` comments, `{hidden}`, `{{key}}` interpolation, `=== embed` |
 | `#cli` | every CLI verb — get/set/add/delete/rename, `--to` conversion, check |

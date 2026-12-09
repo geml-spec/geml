@@ -16,7 +16,7 @@ import { type Block, type DataValue, type Value } from "./geml.js";
 import { serialize } from "./serialize.js";
 import { iJsonFault, tooDeep } from "./ijson.js";
 import { type CoordStep } from "./selector.js";
-import { escapeCellPipes, whiteSpaceBounds, type TableCell, type TableModel } from "./table.js";
+import { escapeCellPipes, tableDelimiter, whiteSpaceBounds, type TableCell, type TableModel } from "./table.js";
 
 /**
  * What a coordinate landed on: one value, a table's whole row, a table's whole
@@ -94,30 +94,26 @@ const cellJson = (c: TableCell): unknown => ({ text: c.text, ...(c.value !== und
 function rowText(block: Block & { kind: "block" }, cells: TableCell[]): string {
   const fmt = attrStr(block.attrs, "format");
   const texts = cells.map((c) => c.text);
-  if (fmt === "tsv") return texts.join("\t");
-  if (fmt === "csv") {
-    return texts.join(`${delimOf(block.attrs)} `);
+  if (fmt === "csv" || fmt === "tsv") {
+    // A tab stands alone between cells; any other delimiter is followed by a space.
+    const d = tableDelimiter(fmt, block.attrs["delim"]);
+    return texts.join(d === "\t" ? d : `${d} `);
   }
   return `| ${texts.map(escapeCellPipes).join(" | ")} |`;
 }
 
 // Why a `data` block has no value tree to address. GEP-0005 makes `format=`
-// DECLARED, never sniffed: `json` (the default) and `jsonl` are parsed here,
-// `yaml`/`toml` are reserved names, and anything else is unknown — the last two
-// keep the body raw with a warning. Answering "no addressable units" for all of
+// DECLARED, never sniffed: `json` (the default), `jsonl`, `csv` and `tsv` are
+// parsed here, `yaml`/`toml` are reserved names, and anything else is unknown —
+// the last two keep the body raw with a warning. Answering "no addressable units" for all of
 // them would hide which case a reader is in.
 function noValueTree(block: Block & { kind: "block" }): string {
   const fmt = attrStr(block.attrs, "format") ?? "json";
-  if (fmt === "json" || fmt === "jsonl") {
+  if (fmt === "json" || fmt === "jsonl" || fmt === "csv" || fmt === "tsv") {
     return `this \`data\` block's body did not parse as \`${fmt}\`, so it has no value tree to address`;
   }
   return `this \`data\` block declares \`format=${fmt}\`, which this processor keeps raw — there is no value tree to address`;
 }
-
-const delimOf = (attrs: Record<string, Value>): string => {
-  const d = attrStr(attrs, "delim");
-  return d !== undefined && d.length === 1 ? d : ",";
-};
 
 function projectTable(block: Block & { kind: "block" }, model: TableModel, path: CoordStep[]): CoordResult {
   const first = path[0]!;
@@ -300,7 +296,10 @@ function writeTable(block: Block & { kind: "block" }, model: TableModel, path: C
 
   const fmt = attrStr(block.attrs, "format");
   if (fmt === "csv" || fmt === "tsv") {
-    const d = fmt === "tsv" ? "\t" : delimOf(block.attrs);
+    // The delimiter the body is READ on (§6), from the reader's own function:
+    // `delim=` re-splits a tsv body too, one character is one code point, and
+    // a value written as a number is the character it spells.
+    const d = tableDelimiter(fmt, block.attrs["delim"]);
     // The third refusal. A data body splits on the delimiter and does nothing
     // more — it does not dequote — so a value carrying one would silently turn
     // one cell into two and shift every cell after it.
