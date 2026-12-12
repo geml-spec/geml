@@ -18,6 +18,11 @@
     "codemap",
     "call-graph"
   ],
+  "network": {
+    "hosts": [
+      "registry.npmjs.org"
+    ]
+  },
   "mcpServers": {
     "geml": {
       "command": "npx",
