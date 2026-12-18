@@ -328,6 +328,26 @@ test("joern: records without line numbers — dedupe span math and anchor orderi
   cleanup(dir);
 });
 
+test("joern: a record at line 0 (gosrc2cpg's package initialiser) is dropped, with its calls", () => {
+  const dir = tmp();
+  const pkg = "example.com/x/internal/store";
+  writeFileSync(join(dir, "methods.jsonl"), jsonl([
+    // no source position: the file is the import path, the line is 0
+    { fullName: `${pkg}<clinit>`, signature: "", file: pkg, name: `${pkg}<clinit>`, lineStart: 0, lineEnd: 0 },
+    { fullName: `${pkg}.Open`, signature: "func()", file: "internal/store/store.go", name: "Open", lineStart: 3, lineEnd: 9 },
+  ]));
+  writeFileSync(join(dir, "calls.jsonl"), jsonl([
+    { callerFullName: `${pkg}<clinit>`, callerSignature: "", callerFile: pkg, name: "Open", line: 0,
+      callees: [{ fullName: `${pkg}.Open`, signature: "func()", file: "internal/store/store.go" }] },
+  ]));
+  const r = joernExtract({ raw: dir, root: dir });
+  assert.deepEqual(r.symbols.map((s) => s.file), ["internal/store/store.go", "internal/store/store.go"],
+    "only the real method and its file — no symbol, and no File, for the import path");
+  assert.ok(r.symbols.every((s) => s.line_start === undefined || s.line_start >= 1), "never a line-0 src range");
+  assert.equal(r.edges.length, 0, "the initialiser's calls go with it");
+  cleanup(dir);
+});
+
 // ================================ scip =======================================
 // Minimal SCIP protobuf writer (same shape as the main suite's).
 const vint = (n) => { const b = []; do { const x = n & 0x7f; n = Math.floor(n / 128); b.push(n ? x | 0x80 : x); } while (n); return b; };

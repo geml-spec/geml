@@ -7,7 +7,7 @@
 import { emit } from "../codemap/emit.mjs";
 import { findModuleRoots, declaredModuleRoots, discoverModuleRoots, buildNormalizer, normalizeDirs, splitSourceRoot, deriveFoldLayers, DEFAULT_SOURCE_ROOTS, DEFAULT_TEST_ROOTS } from "../codemap/normalize.mjs";
 import { globToRegExp, gitIgnored, makeExcluder } from "../codemap/exclude.mjs";
-import { detectLanguages, indexerCommand, collectSourceFiles, isSourcePath } from "../codemap/detect.mjs";
+import { detectLanguages, indexerCommand, collectSourceFiles, isSourcePath, LANG_JOB } from "../codemap/detect.mjs";
 import { extract as scipExtract, nameOf as scipNameOf } from "../codemap/adapters/scip.mjs";
 import { parseFoldings, serializeFoldings, defaultFoldings, loadOrSeedFoldings } from "../codemap/foldings.mjs";
 import { detectEntries } from "../codemap/entries.mjs";
@@ -913,6 +913,27 @@ test("detect: .c/.h -> joern NEWC", () => {
   assert.equal(jobs[0].language, "C");
   assert.equal(jobs[0].gemlLang, "NEWC");
   rmSync(fx, { recursive: true, force: true });
+});
+
+test("detect: go.mod -> joern GOLANG (Joern has no frontend named GO)", () => {
+  const fx = fixture({ "go.mod": "module example.com/x\n", "main.go": "package main\n" });
+  const jobs = detectLanguages(fx);
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].language, "Go");
+  assert.equal(jobs[0].indexer, "joern");
+  assert.equal(jobs[0].gemlLang, "GOLANG");
+  rmSync(fx, { recursive: true, force: true });
+});
+
+test("detect: every Joern job names a frontend Joern has (its Languages constants)", () => {
+  // importCode(language = X) fails with "No CPG generator exists for language: X"
+  // for any other name, and the whole language drops out of the build.
+  const JOERN_LANGUAGES = new Set(["C", "NEWC", "GHIDRA", "JAVA", "JAVASRC", "JSSRC", "PYTHONSRC",
+    "GOLANG", "KOTLIN", "PHP", "LLVM", "RUBYSRC", "SWIFTSRC", "CSHARPSRC", "ABAP"]);
+  for (const [language, spec] of Object.entries(LANG_JOB)) {
+    if (spec.indexer !== "joern") continue;
+    assert.ok(JOERN_LANGUAGES.has(spec.gemlLang), `${language}: ${spec.gemlLang} is not a Joern frontend`);
+  }
 });
 
 test("detect: node_modules / .git pruned — a vendored .java adds no Joern job", () => {

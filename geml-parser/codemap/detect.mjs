@@ -72,7 +72,7 @@ export const LANG_JOB = {
   Java: { indexer: "joern", gemlLang: "JAVASRC" },
   C: { indexer: "joern", gemlLang: "NEWC" },
   Python: { indexer: "joern", gemlLang: "PYTHONSRC" },
-  Go: { indexer: "joern", gemlLang: "GO" },
+  Go: { indexer: "joern", gemlLang: "GOLANG" },
   Kotlin: { indexer: "joern", gemlLang: "KOTLIN" },
 };
 

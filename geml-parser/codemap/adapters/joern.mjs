@@ -27,7 +27,11 @@ export function extract({ raw, root }) {
     return rootFs && p.startsWith(rootFs) ? p.slice(rootFs.length) : p.replace(/^\//, "");
   };
 
-  const methods = readJsonl(join(raw, "methods.jsonl"));
+  // A record at line 0 has no source to point at: gosrc2cpg's package
+  // initialisers (`<import path><clinit>`, whose file is the import path) are
+  // the case. Kept, they become a symbol in a file that does not exist with an
+  // `#L0-0` range that geml check rejects; dropped, their calls go with them.
+  const methods = readJsonl(join(raw, "methods.jsonl")).filter((m) => m.lineStart !== 0);
   const calls = readJsonl(join(raw, "calls.jsonl"));
 
   // Identity: fullName|signature|file — the same tuple joern-export.sc keys on.
