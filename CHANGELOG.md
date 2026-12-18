@@ -95,6 +95,17 @@ and is released under `viewer-v*` tags.
   again with each release. An update now opens nothing.
   *(`viewer-v1.4.2`, on its own track.)*
 
+## [1.14.1] — 2026-12-18
+
+- **`geml codemap build` indexes Go.** Language detection handed Joern the
+  frontend name `GO`, which has no CPG generator — Joern's name is `GOLANG` —
+  so every Go project dropped out of the build with `indexer failed for Go
+  (joern): exit 1`. With the name right, gosrc2cpg's package initialisers
+  (`<import path><clinit>`, a record at line 0 whose file is the import path)
+  would have become symbols in files that do not exist, with an `#L0-0` range
+  `geml check` rejects; the Joern adapter now drops a record at line 0, and the
+  calls made from it.
+
 ## [1.14.0] — 2026-12-09
 
 - **A `data` block reads `csv` and `tsv`, and a record array is a `view`'s
