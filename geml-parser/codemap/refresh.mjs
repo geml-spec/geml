@@ -35,7 +35,7 @@
 import { readFileSync, writeFileSync, existsSync, appendFileSync, openSync, closeSync, utimesSync, mkdirSync } from "node:fs";
 import { join, resolve, relative } from "node:path";
 import { spawnSync, spawn } from "node:child_process";
-import { isSourcePath } from "./detect.mjs";
+import { isSourcePath, withQuietJoern } from "./detect.mjs";
 import { recipeFingerprint, isRecipeTrusted, trustRecipe, trustStorePath, RECIPE_VERSION } from "./recipe-trust.mjs";
 
 const args = process.argv.slice(2);
@@ -267,7 +267,7 @@ for (const step of steps) {
   // over the current environment. Both may hold attacker-controlled dir names —
   // they ride as a real cwd PATH / discrete argv elements, never shell syntax.
   const stepCwd = resolve(root, step.cwd || ".");
-  const stepEnv = step.env ? { ...process.env, ...step.env } : process.env;
+  const stepEnv = withQuietJoern(step.env ? { ...process.env, ...step.env } : process.env);
   const argv = step.argv.map(String);
   // Stream the step's output STRAIGHT into the log file. Capturing it in
   // memory (spawnSync + encoding) hits the default 1MB maxBuffer — Joern's

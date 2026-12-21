@@ -41,7 +41,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { emit } from "./emit.mjs";
 import { makeExcluder } from "./exclude.mjs";
-import { detectLanguages, indexerCommand, collectSourceFiles } from "./detect.mjs";
+import { detectLanguages, indexerCommand, collectSourceFiles, withQuietJoern } from "./detect.mjs";
 import { loadOrSeedFoldings } from "./foldings.mjs";
 import { loadOrSeedGraphStyle } from "../dist/graph-style.js";
 import { detectEntries } from "./entries.mjs";
@@ -322,7 +322,7 @@ if (root && !inputs.length) {
     const argv = [job.indexer === "joern" ? joernBin : cmd.argv[0], ...cmd.argv.slice(1)];
     const r = runCmd(argv, {
       cwd: cmd.cwd, stdio: "inherit",
-      env: cmd.env ? { ...process.env, ...cmd.env } : process.env,
+      env: withQuietJoern(cmd.env ? { ...process.env, ...cmd.env } : process.env),
     });
     if (r.error || r.status !== 0) {
       // One language failing must not sink the others' finished work — keep

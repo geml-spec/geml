@@ -76,6 +76,12 @@ export const LANG_JOB = {
   Kotlin: { indexer: "joern", gemlLang: "KOTLIN" },
 };
 
+// Joern's REPL JVM logs through the log4j2.xml bundled in its rubysrc2cpg jar,
+// whose root level is ${env:SL_LOGGING_LEVEL:-info}: about a million INFO lines
+// a build, burying the warnings and errors. build and refresh run every
+// indexer step with SL_LOGGING_LEVEL=WARN unless the environment names a level.
+export const withQuietJoern = (env) => ({ SL_LOGGING_LEVEL: "WARN", ...env });
+
 // A language detected ONLY by file extension (no manifest) must clear a small
 // presence bar, so a stray helper script (one .py in a big TS repo) can't drag
 // a whole Joern frontend into the build. Manifests bypass the bar entirely.

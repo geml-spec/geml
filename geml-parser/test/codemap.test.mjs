@@ -541,6 +541,29 @@ test("refresh.mjs: recipe runs, short-circuits on an unchanged commit, and --for
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("refresh.mjs: replayed steps run Joern at WARN unless the user set SL_LOGGING_LEVEL", () => {
+  const dir = tmp();
+  const cm = join(dir, "map"), idx = join(cm, "_index");
+  mkdirSync(idx, { recursive: true });
+  // A recipe recorded before this default existed carries no level of its own.
+  writeFileSync(join(idx, "refresh.json"), JSON.stringify({
+    version: 1,
+    root: "..",
+    steps: [{ argv: ["node", "-e", "require('fs').writeFileSync('map/_index/level.txt', process.env.SL_LOGGING_LEVEL || '(unset)')"] }],
+  }));
+  const refresh = (extra) => {
+    const env = { ...process.env, ...extra };
+    if (!("SL_LOGGING_LEVEL" in extra)) delete env.SL_LOGGING_LEVEL;
+    const r = spawnSync(process.execPath, [join(PKG, "codemap", "refresh.mjs"), cm, "--trust", "--force"],
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 120_000, env });
+    assert.equal(r.status, 0, `exit ${r.status}: ${r.stderr || r.stdout}`);
+    return readFileSync(join(idx, "level.txt"), "utf8");
+  };
+  assert.equal(refresh({}), "WARN", "a replayed step gets WARN by default");
+  assert.equal(refresh({ SL_LOGGING_LEVEL: "DEBUG" }), "DEBUG", "a level the user set wins");
+  rmSync(dir, { recursive: true, force: true });
+});
+
 await atest("serve.mjs: --no-warm skips the boot prewarm; --cache-mb caps it (the 80% brake stops early)", async () => {
   // Fat fixture: three containers of ~100 symbols each, so a tiny byte budget
   // cannot hold them all.
@@ -1761,6 +1784,7 @@ const fakeIndexerBin = () => {
     "mkdirSync(out, { recursive: true });",
     'writeFileSync(join(out, "methods.jsonl"), JSON.stringify({ fullName: "A.run", signature: "s()", file: "svc/A.java", name: "run", lineStart: 1, lineEnd: 3 }) + "\\n");',
     'writeFileSync(join(out, "calls.jsonl"), "");',
+    'writeFileSync(join(out, "log-level.txt"), process.env.SL_LOGGING_LEVEL ?? "(unset)");',
   ].join("\n"));
   writeFileSync(join(bin, "joern"), `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/fake-joern.cjs" "$@"\n`, { mode: 0o755 });
   writeFileSync(join(bin, "joern.cmd"), `@"${process.execPath}" "%~dp0fake-joern.cjs" %*\r\n`);
@@ -1768,12 +1792,38 @@ const fakeIndexerBin = () => {
   writeFileSync(join(bin, "npx.cmd"), "@exit /b 1\r\n");
   return bin;
 };
-const runBuildWithFakes = (bin, fx) => spawnSync(process.execPath,
+const runBuildWithFakes = (bin, fx, env = process.env) => spawnSync(process.execPath,
   [join(PKG, "codemap", "build.mjs"), "--root", fx, "--out", join(fx, ".geml/codemap")],
   // cwd = fx: reproduce a user running `geml codemap build` from INSIDE the repo,
   // so any joern spawn that forgets to set cwd drops its workspace at the root.
   { cwd: fx, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 60_000,
-    env: { ...process.env, PATH: bin + delimiter + process.env.PATH, GEML_JOERN: "" } });
+    env: { ...env, PATH: bin + delimiter + process.env.PATH, GEML_JOERN: "" } });
+// process.env without SL_LOGGING_LEVEL, plus `extra`.
+const envWithoutLogLevel = (extra = {}) => {
+  const env = { ...process.env, ...extra };
+  if (!("SL_LOGGING_LEVEL" in extra)) delete env.SL_LOGGING_LEVEL;
+  return env;
+};
+
+test("build.mjs auto: Joern runs at WARN unless the user set SL_LOGGING_LEVEL", () => {
+  // Joern's REPL JVM reads the log4j2.xml bundled in its rubysrc2cpg jar, whose
+  // root level is ${env:SL_LOGGING_LEVEL:-info}: left alone, one build prints
+  // about a million INFO lines.
+  const fx = fixture({ "pom.xml": "<project/>", "svc/A.java": "class A { void run() {} }" });
+  const bin = fakeIndexerBin();
+  const levelSeen = () => readFileSync(join(fx, ".geml/codemap", "_build", "joern-javasrc", "log-level.txt"), "utf8");
+  let r = runBuildWithFakes(bin, fx, envWithoutLogLevel());
+  assert.equal(r.status, 0, (r.stdout || "") + (r.stderr || ""));
+  assert.equal(levelSeen(), "WARN", "Joern gets WARN by default");
+  const recipe = JSON.parse(readFileSync(join(fx, ".geml/codemap", "_index", "refresh.json"), "utf8"));
+  const jstep = recipe.steps.find((s) => Array.isArray(s.argv) && s.argv.includes("joern"));
+  assert.equal(jstep.env.SL_LOGGING_LEVEL, undefined, "the recipe records no level — refresh applies the same default");
+  r = runBuildWithFakes(bin, fx, envWithoutLogLevel({ SL_LOGGING_LEVEL: "INFO" }));
+  assert.equal(r.status, 0, (r.stdout || "") + (r.stderr || ""));
+  assert.equal(levelSeen(), "INFO", "a level the user set wins");
+  rmSync(fx, { recursive: true, force: true });
+  rmSync(bin, { recursive: true, force: true });
+});
 
 test("build.mjs auto: one indexer failing does not sink the others (partial map + warning, exit 0)", () => {
   const fx = fixture({
