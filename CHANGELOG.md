@@ -95,6 +95,16 @@ and is released under `viewer-v*` tags.
   again with each release. An update now opens nothing.
   *(`viewer-v1.4.2`, on its own track.)*
 
+## [1.14.2] — 2026-12-21
+
+- **`geml codemap build` and `refresh` run Joern at WARN.** Joern's REPL logs
+  through the `log4j2.xml` bundled in its `rubysrc2cpg` jar, whose level
+  defaults to INFO: a Java build printed about a million `[INFO ]` lines (a
+  REF edge Joern could not link, a reaching-definitions pass per method),
+  burying the warnings and errors. Every indexer step now runs with
+  `SL_LOGGING_LEVEL=WARN` — recorded recipes too, with nothing to re-record —
+  unless the environment already sets `SL_LOGGING_LEVEL`.
+
 ## [1.14.1] — 2026-12-18
 
 - **`geml codemap build` indexes Go.** Language detection handed Joern the
