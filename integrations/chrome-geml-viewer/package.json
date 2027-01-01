@@ -14,13 +14,13 @@
     "build:playground": "node playground.build.mjs"
   },
   "devDependencies": {
-    "@terrastruct/d2": "^0.1.33",
-    "@viz-js/viz": "^3.31.0",
+    "@terrastruct/d2": "^0.3.0",
+    "@viz-js/viz": "^3.32.0",
     "c8": "^12.0.0",
     "esbuild": "^0.28.2",
-    "katex": "^0.19.1",
+    "katex": "^0.19.4",
     "linkedom": "^0.18.15",
-    "mermaid": "^12.4.0"
+    "mermaid": "^13.0.0"
   },
   "overrides": {
     "dompurify": "^3.5.0",
