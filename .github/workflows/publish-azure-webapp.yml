@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js version
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22" # what the rest of CI tests on; the App Service runtime is its own setting
 
@@ -69,7 +69,7 @@ jobs:
           name: node-app
 
       - name: Login to Azure
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_6BD18716BBF4414EB411CC311B5BEEB0 }}
           tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_748E3CCA2D454F869B261FEE4A2F1FBB }}
